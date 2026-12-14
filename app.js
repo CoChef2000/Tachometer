@@ -11,7 +11,7 @@ const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const params = new URLSearchParams(location.search);
-const VERSION = '2.1';
+const VERSION = '2.2';
 
 /* ---------- Profile & Einheiten ---------- */
 const PROFILES = {
@@ -203,11 +203,16 @@ function onGpsErr(e) {
 let retryT = null;
 function retryDenied() {
   if (retryT) return;
-  const tryOnce = () => {
+  const tick = async () => {
     if (live.err !== 1 || Demo.on) { retryT = null; return; }
-    try { navigator.geolocation.getCurrentPosition(p => { retryT = null; if (!Demo.on) { live.err = null; if (watchId != null) { try { navigator.geolocation.clearWatch(watchId); } catch (e) {} watchId = null; } startGPS(); onPos(p); } }, e => { if (e.code !== 1) { retryT = null; live.err = e.code; restartGPS(); } else retryT = setTimeout(tryOnce, 2500); }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }); } catch (e) { retryT = null; }
+    let st = null; try { st = (await navigator.permissions.query({ name: 'geolocation' })).state; } catch (e) {}
+    if (st === 'granted' || st === null) {
+      /* erlaubt (oder nicht abfragbar): einmal neu starten, nicht mehrere Anfragen gleichzeitig */
+      live.err = null; retryT = null; restartGPS(); retryT = setTimeout(() => { retryT = null; if (live.err === 1) retryDenied(); }, 6000); return;
+    }
+    retryT = setTimeout(tick, 2000);
   };
-  retryT = setTimeout(tryOnce, 1500);
+  retryT = setTimeout(tick, 1500);
 }
 try { navigator.permissions.query({ name: 'geolocation' }).then(r => { r.onchange = () => { if (r.state === 'granted') restartGPS(); }; }).catch(() => {}); } catch (e) {}
 function restartGPS() {
