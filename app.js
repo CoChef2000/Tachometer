@@ -11,7 +11,7 @@ const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const params = new URLSearchParams(location.search);
-const VERSION = '2.0';
+const VERSION = '2.1';
 
 /* ---------- Profile & Einheiten ---------- */
 const PROFILES = {
@@ -624,10 +624,10 @@ function setCalm(on) { if (on === calm) return; calm = on; document.body.classLi
 /* ---------- Karte ---------- */
 let map = null, tileL, posM, accC, routeL, parkM, follow = true;
 const lightTheme = () => document.body.classList.contains('theme-weiss');
-const STYLE = 'https://tiles.openfreemap.org/styles/positron';
+const STYLE = 'https://tiles.openfreemap.org/styles/liberty';
 /* Kartenstil: helle Positron-Karte; für dunkle Designs werden alle Farben des Stils selbst abgedunkelt (zuverlässiger als ein Filter) */
 let styleRaw = null;
-const EMPTY = { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#1c1b19' } }] };
+const emptyStyle = () => ({ version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': lightTheme() ? '#e9e6df' : '#1c1b19' } }] });
 function darken(str) {
   const m = /^#([0-9a-f]{3,8})$/i.exec(str) || null; let r, g, b, al = 1;
   if (m) { let h = m[1]; if (h.length < 6) h = h.split('').map(c => c + c).join(''); r = parseInt(h.slice(0, 2), 16); g = parseInt(h.slice(2, 4), 16); b = parseInt(h.slice(4, 6), 16); if (h.length === 8) al = parseInt(h.slice(6), 16) / 255; }
@@ -643,17 +643,19 @@ function darkStyle(st) {
   for (const l of o.layers) if (l.paint) for (const k in l.paint) if (/color$/.test(k)) l.paint[k] = darkWalk(l.paint[k]);
   return o;
 }
+/* Hausnummern ausblenden, Orte, Hotels, Restaurants usw. bleiben */
+function noNumbers(st) { const o = { ...st }; o.layers = st.layers.filter(l => !/house.?number|housenum/i.test(l.id + ' ' + (l['source-layer'] || ''))); return o; }
 async function applyStyle(g) {
   try {
     const gm = g.getMaplibreMap && g.getMaplibreMap(); if (!gm) return;
     if (!styleRaw) styleRaw = await (await fetch(STYLE)).json();
-    gm.setStyle(lightTheme() ? styleRaw : darkStyle(styleRaw));
+    const base = noNumbers(styleRaw); gm.setStyle(lightTheme() ? base : darkStyle(base));
   } catch (e) { /* offline: Karte bleibt leer */ }
 }
 function baseLayer() {
   if (!L.maplibreGL) return L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: ATTR });
-  const g = L.maplibreGL({ style: lightTheme() ? STYLE : EMPTY, attribution: ATTR });
-  g.once('add', () => { if (!lightTheme()) applyStyle(g); });
+  const g = L.maplibreGL({ style: emptyStyle(), attribution: ATTR });
+  g.once('add', () => applyStyle(g));
   return g;
 }
 const ATTR = '© <a href="https://openfreemap.org">OpenFreeMap</a> © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
