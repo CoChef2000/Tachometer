@@ -11,7 +11,7 @@ const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const params = new URLSearchParams(location.search);
-const VERSION = '3.9';
+const VERSION = '4.0';
 
 /* ---------- Profile & Einheiten ---------- */
 const PROFILES = {
@@ -29,20 +29,25 @@ const UNITS = {
   kn: { f: 1.943844, lbl: 'kn', dist: 'sm', df: 1 / 1852, say: 'Knoten' },
   pace: { f: 3.6, lbl: 'min/km', dist: 'km', df: 1 / 1000, say: 'Kilometer pro Stunde' },
 };
+// Farbfamilien: [id, Name, dunkle Variante, helle Variante]
 const THEMES = [
-  ['natur', 'Natur', '#4a4640', '#d6bd8e'], ['schwarz', 'Schwarz', '#1f1f22', '#c9ced6'],
-  ['weiss', 'Weiß', '#e4e1da', '#9a7a45'], ['eis', 'Eis', '#dde6ee', '#3f6f96'],
-  ['blau', 'Blau', '#323d49', '#a9cbed'], ['indigo', 'Indigo', '#38355a', '#bdb2f0'],
-  ['wueste', 'Wüste', '#5c4f43', '#e4c08b'], ['kupfer', 'Kupfer', '#4e3a30', '#e6935f'],
-  ['bordeaux', 'Bordeaux', '#4a2c34', '#e3adaa'], ['smaragd', 'Smaragd', '#2f4a40', '#a5d6bc'],
+  ['natur', 'Natur', 'natur', 'natur-h'], ['titan', 'Titan', 'schwarz', 'weiss'],
+  ['eis', 'Eis', 'eisnacht', 'eis'], ['blau', 'Blau', 'blau', 'blau-h'],
+  ['indigo', 'Indigo', 'indigo', 'indigo-h'], ['smaragd', 'Smaragd', 'smaragd', 'smaragd-h'],
+  ['wueste', 'Wüste', 'wueste', 'wueste-h'], ['kupfer', 'Kupfer', 'kupfer', 'kupfer-h'],
+  ['bordeaux', 'Bordeaux', 'bordeaux', 'bordeaux-h'],
 ];
-const LIGHT = ['weiss', 'eis'];
-const thBtn = ([k, n, c, a]) => `<button class="th ${S.theme === k ? 'on' : ''}" data-th="${k}"><i style="--c:${c};--dot:${a}"></i>${n}</button>`;
+const SWATCH = Object.assign({ natur: ['#4a4640', '#d6bd8e'], schwarz: ['#1f1f22', '#c9ced6'], eisnacht: ['#26343d', '#bfe8f7'], blau: ['#323d49', '#a9cbed'], indigo: ['#38355a', '#bdb2f0'], wueste: ['#5c4f43', '#e4c08b'], kupfer: ['#4e3a30', '#e6935f'], bordeaux: ['#4a2c34', '#e3adaa'], smaragd: ['#2f4a40', '#a5d6bc'] }, {"natur-h": ["#e4e0d7", "#8a6a2e"], "blau-h": ["#d7dee4", "#215c97"], "indigo-h": ["#dad7e4", "#352098"], "wueste-h": ["#e4dfd7", "#946723"], "kupfer-h": ["#e4dcd7", "#9c4d1c"], "bordeaux-h": ["#e4d8d7", "#8c302b"], "smaragd-h": ["#d7e4dd", "#348359"], "weiss": ["#dcdde0", "#41464e"], "eis": ["#d8e8ee", "#2a7590"]});
+const darkQ = matchMedia('(prefers-color-scheme: dark)');
+const isDark = () => S.mode === 'dunkel' || (S.mode !== 'hell' && darkQ.matches);
+const famOf = () => THEMES.find(x => x[0] === S.theme) || THEMES[0];
+const variant = f => isDark() ? f[2] : f[3];
+const thBtn = f => { const [c, a] = SWATCH[variant(f)]; return `<button class="th ${S.theme === f[0] ? 'on' : ''}" data-th="${f[0]}"><i style="--c:${c};--dot:${a}"></i>${f[1]}</button>`; };
 function themesHtml() { return `<div class="swipe2 themes" data-cols="4.35">${THEMES.map(thBtn).join('')}</div>`; }
 
 /* ---------- Einstellungen ---------- */
 const DEF = {
-  theme: 'natur', profile: 'auto', units: { auto: 'kmh', moto: 'kmh', rad: 'kmh', ski: 'kmh', lauf: 'pace', boot: 'kn' },
+  theme: 'natur', mode: 'dunkel', profile: 'auto', units: { auto: 'kmh', moto: 'kmh', rad: 'kmh', ski: 'kmh', lauf: 'pace', boot: 'kn' },
   style: 'zeiger', scale: {}, hand: 'rechts', limitShow: true, tolerance: 5, warnSound: true, warnVoice: true, voice: true,
   ownLimit: 0, cameras: false, hudMirror: true, fuelUse: 6.5, fuelPrice: 1.65, parking: null, autoPark: true,
   zeroTarget: 1, zeroResults: [], keepAwake: 'immer', autoNight: true, welcomed: false,
@@ -50,6 +55,7 @@ const DEF = {
 };
 let S;
 try { S = Object.assign(structuredClone(DEF), JSON.parse(localStorage.getItem('tempo.s') || '{}')); } catch (e) { S = structuredClone(DEF); }
+if (!/"mode"/.test(localStorage.getItem('tempo.s') || '')) { const o = S.theme; S.mode = o === 'weiss' || o === 'eis' ? (S.autoNight ? 'system' : 'hell') : 'dunkel'; if (o === 'schwarz' || o === 'weiss') S.theme = 'titan'; }
 S.units = Object.assign({}, DEF.units, S.units);
 if (S.ownLimit && !Object.keys(S.ownLimits).length) { S.ownLimits = { auto: S.ownLimit, moto: S.ownLimit }; S.ownLimit = 0; }
 const ownLim = (k = S.profile) => S.ownLimits[k] || 0;
@@ -713,7 +719,7 @@ function setCalm(on) { if (on === calm) return; calm = on; document.body.classLi
 
 /* ---------- Karte ---------- */
 let map = null, tileL, posM, accC, routeL, parkM, follow = true;
-const lightTheme = () => LIGHT.some(k => document.body.classList.contains('theme-' + k));
+const lightTheme = () => document.body.classList.contains('light');
 const STYLE = 'https://tiles.openfreemap.org/styles/liberty';
 /* Kartenstil: helle Positron-Karte; für dunkle Designs werden alle Farben des Stils selbst abgedunkelt (zuverlässiger als ein Filter) */
 let styleRaw = null;
@@ -974,7 +980,7 @@ function renderMore() {
   </div>
   <div class="sec"><span>Einstellungen</span></div>
   <div class="list glass">
-   ${setRow('design', 'palette', 'Design', THEMES.find(x => x[0] === S.theme)[1] + 'titan · ' + (S.style === 'digital' ? 'Digital' : 'Zeiger'))}
+   ${setRow('design', 'palette', 'Design', famOf()[1] + ' · ' + { hell: 'Hell', dunkel: 'Dunkel', system: 'System' }[S.mode] + ' · ' + (S.style === 'digital' ? 'Digital' : 'Zeiger'))}
    ${setRow('units', 'units', 'Einheiten und Skala', `${PROF().name}: ${U().lbl}`)}
    ${setRow('rec', 'play', 'Aufzeichnung', S.autoStart ? 'Startet und endet automatisch' : S.autoStop ? 'Endet automatisch' : 'Von Hand')}
    ${setRow('warn', 'bell', 'Warnungen und Ansagen', S.limitShow ? `Toleranz +${S.tolerance} km/h` : 'Tempolimit aus')}
@@ -1011,18 +1017,17 @@ function openSettings(which) {
       if (k === 'pauseMin') { S.pauseMin[S.profile] = clamp((S.pauseMin[S.profile] || 10) + +b.dataset.d, mn, mx); save(); render(); return; }
       if (k === 'ownLimit') { S.ownLimits[S.profile] = clamp(ownLim() + s * +b.dataset.d, mn, mx); save(); applyAll(); render(); return; }
       S[k] = Math.round(clamp(S[k] + s * +b.dataset.d, mn, mx) * 100) / 100; save(); applyAll(); render(); });
-    $$('[data-th]', sh.body).forEach(b => b.onclick = () => { S.theme = b.dataset.th; save(); applyAll(); if (LIGHT.includes(S.theme) && S.autoNight && isNight()) toast(S.theme === 'eis' ? 'Nachts als Nachteis – tagsüber hell' : 'Nachts als Schwarztitan – tagsüber hell'); $$('[data-th]', sh.body).forEach(x => x.classList.toggle('on', x === b)); });
+    $$('[data-th]', sh.body).forEach(b => b.onclick = () => { S.theme = b.dataset.th; save(); applyAll(); $$('[data-th]', sh.body).forEach(x => x.classList.toggle('on', x === b)); });
     $$('[data-act]', sh.body).forEach(b => b.onclick = e => ACTIONS[b.dataset.act](e, render, sh));
   };
   render();
 }
 const SETTINGS = {
-  design: () => `${themesHtml()}
+  design: () => `${seg('mode', [['hell', 'Hell'], ['dunkel', 'Dunkel'], ['system', 'System']], S.mode)}<div style="height:12px"></div>${themesHtml()}
    <div class="field-l">Anzeige</div>${seg('style', [['zeiger', 'Zeiger'], ['digital', 'Digital']], S.style)}
    <div class="field-l">Bedienseite im Querformat</div>${seg('hand', [['rechts', 'Rechts'], ['links', 'Links']], S.hand)}
    <div class="field-l">Bildschirm anlassen</div>${seg('keepAwake', [['immer', 'Immer'], ['fahrt', 'Bei Aufzeichnung'], ['nie', 'Nie']], S.keepAwake)}
-   <div class="list glass" style="margin-top:14px">${swRow('autoNight', 'Helle Designs nachts dunkel', 'Ab Sonnenuntergang: Weiß wird Schwarz, Eis wird Nachteis')}</div>
-   <p class="note">Wischen über den Tacho wechselt ebenfalls zwischen Zeiger und Digital.</p>`,
+   <p class="note">System folgt dem iPhone: Ist dort der Dunkelmodus an (auch automatisch nachts), wird jede Farbe dunkel. Wischen über den Tacho wechselt ebenfalls zwischen Zeiger und Digital.</p>`,
   units: () => { const p = S.profile, opts = p === 'lauf' ? [['pace', 'min/km'], ['kmh', 'km/h'], ['mph', 'mph']] : [['kmh', 'km/h'], ['mph', 'mph'], ['kn', 'kn']];
     const su = spdUnit(), base = Math.round(PROF().max * su.f / 3.6), sc = [['auto', 'Auto']].concat([.5, 1, 1.5, 2].map(k => { const v = stepFor(base * k)[0], m = Math.ceil(base * k / v) * v; return [m, nf(m)]; }));
     const uniq = sc.filter((x, i) => sc.findIndex(y => y[0] === x[0]) === i);
@@ -1091,7 +1096,7 @@ function confirmCams(ok) {
 /* ---------- Design anwenden ---------- */
 let curTheme = '';
 function applyTheme() {
-  let th = S.theme; if (LIGHT.includes(th) && S.autoNight && isNight()) th = th === 'eis' ? 'eisnacht' : 'schwarz';
+  const th = variant(famOf()), light = !isDark(); for (const el of [document.body, document.documentElement]) el.classList.toggle('light', light);
   if (th !== curTheme) { if (curTheme) { const h = document.documentElement; h.classList.add('tx'); clearTimeout(applyTheme._t); applyTheme._t = setTimeout(() => h.classList.remove('tx'), 750); } for (const el of [document.body, document.documentElement]) { [...el.classList].filter(c => c.startsWith('theme-')).forEach(c => el.classList.remove(c)); el.classList.add('theme-' + th); } curTheme = th;
     $('meta[name=theme-color]').setAttribute('content', cssVar('--ti-c')); restyleMap(); }
   document.body.classList.toggle('hand-left', S.hand === 'links');
@@ -1787,6 +1792,7 @@ setInterval(() => {
 
 /* ---------- Start ---------- */
 try { const c = JSON.parse(localStorage.getItem('tempo.cur') || 'null'); if (c && c.pts) { trip = c; if (trip.status === 'rec') { trip.status = 'pause'; trip.pauseAt = trip.savedAt || Date.now(); } trip.st.prev = null; setTimeout(() => toast('Letzte Aufzeichnung wiederhergestellt – pausiert'), 800); } } catch (e) {}
+try { darkQ.addEventListener('change', () => applyAll()); } catch (e) {}
 applyTheme(); renderProfileBtn(); renderUnit(); buildGauge(true); renderCtrl(); renderTiles(); renderLimit(); updateMeta();
 setGps('none', 'Suche GPS');
 if (params.get('demo')) { if (PROFILES[params.get('demo')]) { S.profile = params.get('demo'); applyProfile(); } S.welcomed = true; Demo.start(); }
