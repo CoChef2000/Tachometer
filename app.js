@@ -11,7 +11,7 @@ const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const params = new URLSearchParams(location.search);
-const VERSION = '3.3';
+const VERSION = '3.4';
 
 /* ---------- Profile & Einheiten ---------- */
 const PROFILES = {
@@ -36,6 +36,15 @@ const THEMES = [
   ['indigo', 'Indigo', '#38355a', '#bdb2f0'], ['eis', 'Eis', '#dde6ee', '#3f6f96'],
 ];
 const LIGHT = ['weiss', 'eis'];
+const THEME_MAIN = ['natur', 'schwarz', 'weiss', 'blau'];
+let themesOpen = false;
+const thBtn = ([k, n, c, a]) => `<button class="th ${S.theme === k ? 'on' : ''}" data-th="${k}"><i style="background:linear-gradient(145deg,${c},#000 140%);--dot:${a}"></i>${n}</button>`;
+function themesHtml() {
+  const main = THEMES.filter(t => THEME_MAIN.includes(t[0])), more = THEMES.filter(t => !THEME_MAIN.includes(t[0]));
+  const hid = !themesOpen && more.some(t => t[0] === S.theme);
+  const cl = `<button class="th more ${hid ? 'on' : ''}" data-thmore aria-label="Weitere Designs"><i class="cluster">${more.slice(0, 4).map(([k, n, c, a], j) => `<b style="--p:${j};background:linear-gradient(145deg,${c},#000 150%)"></b>`).join('')}</i>Mehr</button>`;
+  return `<div class="themes">${main.map(thBtn).join('')}${themesOpen ? more.map(thBtn).join('') : cl}</div>`;
+}
 
 /* ---------- Einstellungen ---------- */
 const DEF = {
@@ -772,16 +781,23 @@ async function openTrip(id) {
   let pts = []; try { pts = ((await DB.get('tracks', id)) || {}).pts || []; } catch (e) {}
   const uk = S.units[t.profile] || 'kmh', su = uk === 'pace' ? 'kmh' : uk, P = PROF(t.profile);
   const st = (l, v) => `<div class="st glass"><div class="l">${l}</div><div class="v">${v}</div></div>`;
-  let stats = st(t.profile === 'ski' ? 'Skistrecke' : 'Strecke', vu(fDist(t.dist, uk))) + st(t.profile === 'ski' || t.profile === 'lauf' ? 'In Bewegung' : 'Fahrzeit', vu(fDur(t.moving))) + st('Gesamtzeit', vu(fDur(t.dur)))
-    + st('Maximum', vu(fSpdU(t.max, su))) + (uk === 'pace' ? st('Pace Ø', vu([fSpd(t.avg, 'pace'), '/km'])) : st('Schnitt', vu(fSpdU(t.avg, su)))) + st('Standzeit', vu(fDur(Math.max(0, t.dur - t.moving - (t.liftTime || 0)))))
-    + st(t.profile === 'ski' ? 'Eigener Aufstieg' : 'Höhenmeter', vu(fAlt(t.up, uk))) + st('Tiefenmeter', vu(fAlt(t.down, uk)));
-  if (t.profile === 'ski') stats += st('Abfahrten', nf(t.runs)) + st('Lifte', nf(t.lifts || 0)) + st('Im Lift', vu(fDur(t.liftTime || 0))) + st('Lift aufwärts', vu(fAlt(t.liftUp || 0, uk)));
-  else if (P.fuel) { const c = t.dist / 1000 * S.fuelUse / 100 * S.fuelPrice; stats += st('Spritkosten', vu(['≈ ' + nf(c, 2), '€'])); }
-  else stats += st('Start', fTime(t.start));
+  const ski = t.profile === 'ski', pace = uk === 'pace';
+  const mv = st(ski || t.profile === 'lauf' ? 'In Bewegung' : 'Fahrzeit', vu(fDur(t.moving))), still = st('Standzeit', vu(fDur(Math.max(0, t.dur - t.moving - (t.liftTime || 0))))), tot = st('Gesamtzeit', vu(fDur(t.dur)));
+  const avg = pace ? st('Pace Ø', vu([fSpd(t.avg, 'pace'), '/km'])) : st('Schnitt', vu(fSpdU(t.avg, su))), mx = st('Maximum', vu(fSpdU(t.max, su)));
+  let main, rest;
+  if (ski) {
+    main = [st('Skistrecke', vu(fDist(t.dist, uk))), mx, st('Abfahrten', nf(t.runs)), st('Tiefenmeter', vu(fAlt(t.down, uk))), mv];
+    rest = [tot, avg, still, st('Eigener Aufstieg', vu(fAlt(t.up, uk))), st('Lifte', nf(t.lifts || 0)), st('Im Lift', vu(fDur(t.liftTime || 0))), st('Lift aufwärts', vu(fAlt(t.liftUp || 0, uk)))];
+  } else {
+    main = [st('Strecke', vu(fDist(t.dist, uk))), mx, avg, mv, st('Höhenmeter', vu(fAlt(t.up, uk)))];
+    rest = [tot, still, st('Tiefenmeter', vu(fAlt(t.down, uk)))];
+    if (P.fuel) { const c = t.dist / 1000 * S.fuelUse / 100 * S.fuelPrice; rest.push(st('Spritkosten', vu(['≈ ' + nf(c, 2), '€']))); } else rest.push(st('Start', fTime(t.start)));
+  }
+  const stats = [...main, `<button class="st glass more" id="d-more" aria-label="Weitere Werte"><i class="cluster sq">${rest.slice(0, 4).map((_, j) => `<b style="--p:${j}"></b>`).join('')}</i></button>`].join('');
   let runs = '';
   if (t.profile === 'ski' && t.runList && t.runList.length) runs = `<div class="sec"><span>Abfahrten</span></div><div class="list glass">${t.runList.map((r, i) => `<div class="row"><span class="ic" style="font-size:15px;color:var(--accent)">${i + 1}</span><span class="tx"><div class="t1">${nf(r.top - r.low)} Tiefenmeter</div><div class="t2">${nf(r.top)} m → ${nf(r.low)} m</div></span><span class="rv" style="color:var(--ink)">${fSpdU(r.max, su).join(' ')}</span></div>`).join('')}</div>`;
   const sh = openSheet(t.name, `<div class="note" style="margin:-8px 4px 12px">${fDate(t.start)} · ${fTime(t.start)}–${fTime(t.end)} · ${P.name}</div>
-   <div class="dmap" id="dmap"></div><div class="heatkey"><span>langsam</span><i></i><span>schnell</span></div>${t.max > 1 ? `<div class="fun">${ico('spark')}Höchsttempo: ${animal(t.max)}</div>` : ''}<div class="stats">${stats}</div>
+   <div class="dmap" id="dmap"></div><div class="heatkey"><span>langsam</span><i></i><span>schnell</span></div>${t.max > 1 ? `<div class="fun">${ico('spark')}Höchsttempo: ${animal(t.max)}</div>` : ''}<div class="stats" id="d-stats">${stats}</div>
    <div class="chart glass"><div class="read"><span id="c-l">Tempo und Höhe</span><b id="c-r"></b></div><canvas id="cv"></canvas></div>
    <div class="btnrow"><button class="btn btn-acc press" id="d-play">${ico('play')}Abspielen</button><button class="btn glass press" id="d-img">${ico('share')}Als Bild</button></div>
    <div class="btnrow"><button class="btn glass press gl" id="d-cmp">${ico('trips')}Vergleichen</button><button class="btn glass press gl" id="d-gpx">${ico('share')}GPX</button></div>
@@ -844,6 +860,7 @@ async function openTrip(id) {
       this.raf = requestAnimationFrame(f); },
     stop() { this.on = false; cancelAnimationFrame(this.raf); const b = $('#d-play', sh.body); if (b) b.innerHTML = ico('play') + 'Abspielen'; } };
   $('#d-play', sh.body).onclick = () => play.on ? play.stop() : play.start();
+  $('#d-more', sh.body).onclick = e => { const m = e.currentTarget; m.insertAdjacentHTML('afterend', rest.join('')); m.remove(); $$('#d-stats .st', sh.body).slice(5).forEach((el, i) => { el.style.animation = `pop .35s var(--ease) ${i * 40}ms both`; }); };
   $('#d-img', sh.body).onclick = () => shareImage(t, pts);
   $('#d-cmp', sh.body).onclick = () => pickCompare(t, pts);
   $('#d-gpx', sh.body).onclick = () => shareFile(`${t.name.replace(/[^\p{L}\p{N} _.-]+/gu, '').trim() || 'Fahrt'}.gpx`, gpx(t, pts), 'application/gpx+xml');
@@ -907,6 +924,7 @@ const SETTERS = {
   unit: v => { S.units[S.profile] = v; }, scale: v => { S.scale[S.profile] = v === 'auto' ? null : +v; },
 };
 function openSettings(which) {
+  if (which === 'design') themesOpen = false;
   const sh = openSheet({ design: 'Design', units: 'Einheiten und Skala', warn: 'Warnungen und Ansagen', fuel: 'Spritkosten', rec: 'Aufzeichnung', data: 'Daten und Sicherung', about: 'Über Tempo' }[which], '', { onClose: () => curView === 'mehr' && renderMore() });
   const render = () => { sh.body.innerHTML = SETTINGS[which](); bind(); };
   const bind = () => {
@@ -920,12 +938,13 @@ function openSettings(which) {
       if (k === 'ownLimit') { S.ownLimits[S.profile] = clamp(ownLim() + s * +b.dataset.d, mn, mx); save(); applyAll(); render(); return; }
       S[k] = Math.round(clamp(S[k] + s * +b.dataset.d, mn, mx) * 100) / 100; save(); applyAll(); render(); });
     $$('[data-th]', sh.body).forEach(b => b.onclick = () => { S.theme = b.dataset.th; save(); applyAll(); render(); });
+    $$('[data-thmore]', sh.body).forEach(b => b.onclick = () => { themesOpen = true; render(); });
     $$('[data-act]', sh.body).forEach(b => b.onclick = e => ACTIONS[b.dataset.act](e, render, sh));
   };
   render();
 }
 const SETTINGS = {
-  design: () => `<div class="themes">${THEMES.map(([k, n, c, a]) => `<button class="th ${S.theme === k ? 'on' : ''}" data-th="${k}"><i style="background:linear-gradient(145deg,${c},#000 140%);--dot:${a}"></i>${n}</button>`).join('')}</div>
+  design: () => `${themesHtml()}
    <div class="field-l">Anzeige</div>${seg('style', [['zeiger', 'Zeiger'], ['digital', 'Digital']], S.style)}
    <div class="field-l">Bedienseite im Querformat</div>${seg('hand', [['rechts', 'Rechts'], ['links', 'Links']], S.hand)}
    <div class="field-l">Bildschirm anlassen</div>${seg('keepAwake', [['immer', 'Immer'], ['fahrt', 'Bei Aufzeichnung'], ['nie', 'Nie']], S.keepAwake)}
