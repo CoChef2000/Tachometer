@@ -11,7 +11,7 @@ const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const params = new URLSearchParams(location.search);
-const VERSION = '3.0';
+const VERSION = '3.1';
 
 /* ---------- Profile & Einheiten ---------- */
 const PROFILES = {
@@ -1003,7 +1003,31 @@ function applyAll() { applyTheme(); renderUnit(); buildGauge(true); renderTiles(
 
 /* ---------- Sensoren: Kompass, Neigung, G-Kräfte ---------- */
 let devHeading = null, motion = null, sensorsOn = false;
-const tilt = { b0: null, g0: null };
+/* Lichtreflex im Tacho: Neigung als Schwerkraft-Vektor (springt nicht bei 90°), weiche Feder statt CSS-Überblendung */
+const Tilt = { gx: null, gy: null, bx: 0, by: 0, x: 0, y: 0, tx: 0, ty: 0, lastE: 0, raf: 0, lt: 0, el: null,
+  onOri(e) {
+    if (e.beta == null || e.gamma == null) return;
+    const b = e.beta * Math.PI / 180, g = e.gamma * Math.PI / 180;
+    let gx = Math.cos(b) * Math.sin(g), gy = Math.sin(b);
+    const ang = ((screen.orientation && screen.orientation.angle) ?? window.orientation ?? 0) * Math.PI / 180;
+    const rx = gx * Math.cos(ang) + gy * Math.sin(ang), ry = -gx * Math.sin(ang) + gy * Math.cos(ang); gx = rx; gy = ry;
+    const now = performance.now(), dt = this.lastE ? Math.min(.5, (now - this.lastE) / 1000) : 0; this.lastE = now;
+    if (this.gx == null) { this.bx = gx; this.by = gy; }
+    const k = 1 - Math.exp(-dt / 3.5); this.bx += (gx - this.bx) * k; this.by += (gy - this.by) * k;
+    this.gx = gx; this.gy = gy;
+    const soft = (v, m) => m * Math.tanh(v / m);
+    this.tx = soft((gx - this.bx) * 70, 16); this.ty = soft((gy - this.by) * 55, 12);
+    this.go();
+  },
+  go() { if (!this.raf && !document.hidden) { this.lt = performance.now(); this.raf = requestAnimationFrame(t => this.step(t)); } },
+  step(t) {
+    this.raf = 0; const dt = Math.min(.05, (t - this.lt) / 1000); this.lt = t;
+    const k = 1 - Math.exp(-dt / .11); this.x += (this.tx - this.x) * k; this.y += (this.ty - this.y) * k;
+    if (!this.el || !this.el.isConnected) this.el = $('#dome');
+    if (this.el && curView === 'tacho') this.el.setAttribute('transform', `translate(${this.x.toFixed(2)} ${this.y.toFixed(2)})`);
+    if (Math.abs(this.tx - this.x) > .02 || Math.abs(this.ty - this.y) > .02) this.raf = requestAnimationFrame(tt => this.step(tt));
+  } };
+document.addEventListener('visibilitychange', () => { if (document.hidden) { cancelAnimationFrame(Tilt.raf); Tilt.raf = 0; Tilt.lastE = 0; } });
 async function askMotion() {
   healSoon();
   try { if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') await DeviceOrientationEvent.requestPermission(); } catch (e) {}
@@ -1014,12 +1038,9 @@ function attachSensors() {
   if (sensorsOn) return; sensorsOn = true;
   const ori = e => {
     if (e.webkitCompassHeading != null) devHeading = e.webkitCompassHeading; else if (e.absolute && e.alpha != null) devHeading = (360 - e.alpha) % 360;
-    if (e.beta == null) return;
-    if (tilt.b0 == null) { tilt.b0 = e.beta; tilt.g0 = e.gamma; }
-    tilt.b0 += (e.beta - tilt.b0) * .02; tilt.g0 += (e.gamma - tilt.g0) * .02;
-    const d = $('#dome'); if (d) d.style.transform = `translate(${clamp((e.gamma - tilt.g0) * 1.1, -16, 16).toFixed(1)}px,${clamp((e.beta - tilt.b0) * .8, -12, 12).toFixed(1)}px)`;
+    if (e.type === 'deviceorientation') Tilt.onOri(e);
   };
-  addEventListener('deviceorientation', ori); addEventListener('deviceorientationabsolute', ori);
+  addEventListener('deviceorientation', ori); addEventListener('deviceorientationabsolute', e => { if (e.absolute && e.alpha != null) devHeading = (360 - e.alpha) % 360; });
   addEventListener('devicemotion', e => { const a = e.acceleration; if (a && a.x != null) motion = { x: a.x, y: a.y, z: a.z, t: performance.now() }; });
 }
 function openCompass() {

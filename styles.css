@@ -102,7 +102,7 @@ svg.i{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.6;stro
 .gauge.digital .g-ticks,.gauge.digital .g-labels,.gauge.digital #needle{opacity:0}
 .g-ticks,.g-labels,#needle{transition:opacity .4s}
 .over .g-speed{color:var(--danger)}
-.gauge .dome{transition:transform .5s var(--ease)}
+.gauge .dome{will-change:transform}
 
 .subrow{display:flex;align-items:center;justify-content:center;gap:14px;min-height:58px;width:100%;flex:none}
 .meta{font-size:14px;color:var(--ink-2);min-width:86px;display:flex;flex-direction:column;gap:2px}
