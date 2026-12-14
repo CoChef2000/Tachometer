@@ -11,7 +11,7 @@ const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const params = new URLSearchParams(location.search);
-const VERSION = '3.8';
+const VERSION = '3.9';
 
 /* ---------- Profile & Einheiten ---------- */
 const PROFILES = {
@@ -135,6 +135,22 @@ function say(text) {
   if (!S.voice || !('speechSynthesis' in window)) return;
   try { const u = new SpeechSynthesisUtterance(text); u.lang = 'de-DE'; u.rate = 1.02;
     const v = speechSynthesis.getVoices().find(v => /^de/i.test(v.lang)); if (v) u.voice = v; speechSynthesis.speak(u); } catch (e) {}
+}
+
+/* ---------- Auswertungsseiten: Blöcke nebeneinander, senkrecht blättern ---------- */
+function pagesHtml(blocks) {
+  const COLS = 3, parts = [];
+  blocks.forEach(([h, items]) => { for (let i = 0; i < items.length; i += COLS * 2) parts.push([i ? h + ' ·' : h, items.slice(i, i + COLS * 2)]); });
+  const pages = [];
+  parts.forEach(p => { const w = Math.ceil(p[1].length / 2); let pg = pages.find(x => x.w + w <= COLS); if (!pg) pages.push(pg = { w: 0, b: [] }); pg.b.push([...p, w]); pg.w += w; });
+  // Seite mit nur einer schmalen Spalte: Blöcke auf volle Breite verteilen
+  const html = pages.map(pg => { const extra = COLS - pg.w; return `<div class="pg">${pg.b.map(([h, it, w], i) => { const span = w + (i === pg.b.length - 1 ? extra : 0); return `<div class="blk" style="grid-column:span ${span}"><div class="bh">${h}</div><div class="bgr" style="grid-template-columns:repeat(${span},minmax(0,1fr))">${it.join('')}</div></div>`; }).join('')}</div>`; }).join('');
+  const dots = pages.length > 1 ? `<div class="pdots">${pages.map((_, i) => `<i${i ? '' : ' class="on"'}></i>`).join('')}</div>` : '';
+  return `<div class="pager-w"><div class="pager">${html}</div>${dots}</div>`;
+}
+function bindPager(root) {
+  $$('.pager', root).forEach(el => { const dots = $$('.pdots i', el.parentNode); if (!dots.length) return;
+    el.addEventListener('scroll', () => { const i = Math.round(el.scrollTop / el.clientHeight); dots.forEach((d, k) => d.classList.toggle('on', k === i)); }, { passive: true }); });
 }
 
 /* ---------- Zwei Reihen zum Wischen ---------- */
@@ -770,7 +786,7 @@ function openSheet(title, body, o = {}) {
   sh.close = () => closeSheet(sh);
   if (typeof body === 'string') sh.body.innerHTML = body;
   document.body.append(w); sheets.push(sh);
-  requestAnimationFrame(() => bindSwipes(sh.body));
+  requestAnimationFrame(() => { bindSwipes(sh.body); bindPager(sh.body); });
   requestAnimationFrame(() => requestAnimationFrame(() => w.classList.add('open')));
   w.querySelector('.sheet-bd').onclick = sh.close; w.querySelector('.sh-x').onclick = sh.close;
   const grab = w.querySelector('.grab'), head = w.querySelector('.sh-head'); let y0 = null, dy = 0;
@@ -842,11 +858,11 @@ async function openTrip(id) {
       .concat(ski && (t.liftTime || t.lifts) ? [st('Im Lift', vu(fDur(t.liftTime || 0)))] : [])
       .concat(pz > 0 || t.pauses ? [st(t.pauses > 1 ? `Pause (${t.pauses}×)` : 'Pause', vu(fDur(pz)))] : [])
       .concat([st('Stand', vu(fDur(stand)))])],
-    ['Höhe', [st(ski ? 'Eigener Aufstieg' : 'Höhenmeter', vu(fAlt(t.up, uk))), st('Tiefenmeter', vu(fAlt(t.down, uk)))]],
+    ['Höhe', [st(ski ? 'Aufstieg' : 'Höhenmeter', vu(fAlt(t.up, uk))), st('Tiefenmeter', vu(fAlt(t.down, uk)))]],
   ];
   if (ski) blocks.push(['Ski', [st('Abfahrten', nf(t.runs)), st('Lifte', nf(t.lifts || 0)), st('Lift aufwärts', vu(fAlt(t.liftUp || 0, uk))), st('Ø Abfahrt', t.runs ? vu(fAlt(t.runVert / t.runs, uk)) : '–')]]);
   if (!pz && !t.pauses && !ski && !P.fuel) blocks[2][1].push(st('Start', fTime(t.start)));
-  const stats = blocks.filter(b => b[1].length).map(([h, items]) => `<div class="sec bsec"><span>${h}</span></div><div class="swipe2 stats" data-cols="3.3">${items.join('')}</div>`).join('');
+  const stats = pagesHtml(blocks.filter(b => b[1].length));
   let splitsH = '';
   if (t.splits && t.splits.length && (t.profile === 'lauf' || t.profile === 'rad')) {
     const step = t.profile === 'lauf' ? 1 : 5; let prev = 0, best = Infinity; const dts = t.splits.map(x => { const d = x[1] - prev; prev = x[1]; best = Math.min(best, d); return d; });
@@ -995,7 +1011,7 @@ function openSettings(which) {
       if (k === 'pauseMin') { S.pauseMin[S.profile] = clamp((S.pauseMin[S.profile] || 10) + +b.dataset.d, mn, mx); save(); render(); return; }
       if (k === 'ownLimit') { S.ownLimits[S.profile] = clamp(ownLim() + s * +b.dataset.d, mn, mx); save(); applyAll(); render(); return; }
       S[k] = Math.round(clamp(S[k] + s * +b.dataset.d, mn, mx) * 100) / 100; save(); applyAll(); render(); });
-    $$('[data-th]', sh.body).forEach(b => b.onclick = () => { S.theme = b.dataset.th; save(); applyAll(); $$('[data-th]', sh.body).forEach(x => x.classList.toggle('on', x === b)); });
+    $$('[data-th]', sh.body).forEach(b => b.onclick = () => { S.theme = b.dataset.th; save(); applyAll(); if (LIGHT.includes(S.theme) && S.autoNight && isNight()) toast(S.theme === 'eis' ? 'Nachts als Nachteis – tagsüber hell' : 'Nachts als Schwarztitan – tagsüber hell'); $$('[data-th]', sh.body).forEach(x => x.classList.toggle('on', x === b)); });
     $$('[data-act]', sh.body).forEach(b => b.onclick = e => ACTIONS[b.dataset.act](e, render, sh));
   };
   render();
@@ -1005,7 +1021,7 @@ const SETTINGS = {
    <div class="field-l">Anzeige</div>${seg('style', [['zeiger', 'Zeiger'], ['digital', 'Digital']], S.style)}
    <div class="field-l">Bedienseite im Querformat</div>${seg('hand', [['rechts', 'Rechts'], ['links', 'Links']], S.hand)}
    <div class="field-l">Bildschirm anlassen</div>${seg('keepAwake', [['immer', 'Immer'], ['fahrt', 'Bei Aufzeichnung'], ['nie', 'Nie']], S.keepAwake)}
-   <div class="list glass" style="margin-top:14px">${swRow('autoNight', 'Helle Designs nachts dunkel', 'Ab Sonnenuntergang Schwarztitan')}</div>
+   <div class="list glass" style="margin-top:14px">${swRow('autoNight', 'Helle Designs nachts dunkel', 'Ab Sonnenuntergang: Weiß wird Schwarz, Eis wird Nachteis')}</div>
    <p class="note">Wischen über den Tacho wechselt ebenfalls zwischen Zeiger und Digital.</p>`,
   units: () => { const p = S.profile, opts = p === 'lauf' ? [['pace', 'min/km'], ['kmh', 'km/h'], ['mph', 'mph']] : [['kmh', 'km/h'], ['mph', 'mph'], ['kn', 'kn']];
     const su = spdUnit(), base = Math.round(PROF().max * su.f / 3.6), sc = [['auto', 'Auto']].concat([.5, 1, 1.5, 2].map(k => { const v = stepFor(base * k)[0], m = Math.ceil(base * k / v) * v; return [m, nf(m)]; }));
@@ -1075,7 +1091,7 @@ function confirmCams(ok) {
 /* ---------- Design anwenden ---------- */
 let curTheme = '';
 function applyTheme() {
-  let th = S.theme; if (LIGHT.includes(th) && S.autoNight && isNight()) th = 'schwarz';
+  let th = S.theme; if (LIGHT.includes(th) && S.autoNight && isNight()) th = th === 'eis' ? 'eisnacht' : 'schwarz';
   if (th !== curTheme) { if (curTheme) { const h = document.documentElement; h.classList.add('tx'); clearTimeout(applyTheme._t); applyTheme._t = setTimeout(() => h.classList.remove('tx'), 750); } for (const el of [document.body, document.documentElement]) { [...el.classList].filter(c => c.startsWith('theme-')).forEach(c => el.classList.remove(c)); el.classList.add('theme-' + th); } curTheme = th;
     $('meta[name=theme-color]').setAttribute('content', cssVar('--ti-c')); restyleMap(); }
   document.body.classList.toggle('hand-left', S.hand === 'links');
