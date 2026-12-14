@@ -11,6 +11,7 @@ const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const params = new URLSearchParams(location.search);
+const VERSION = '1.3';
 
 /* ---------- Profile & Einheiten ---------- */
 const PROFILES = {
@@ -187,10 +188,27 @@ function startGPS() {
   if (watchId != null || !('geolocation' in navigator)) { if (!('geolocation' in navigator)) setGps('bad', 'Kein GPS'); return; }
   watchId = navigator.geolocation.watchPosition(p => { if (!Demo.on) onPos(p); }, onGpsErr, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
 }
+let helpShown = false;
 function onGpsErr(e) {
   live.err = e.code;
-  if (e.code === 1) { setGps('bad', 'Kein Zugriff'); toast('Standort ist gesperrt. Erlaube ihn in den iPhone-Einstellungen unter Datenschutz › Ortungsdienste.', 6000); }
+  if (e.code === 1) { setGps('bad', 'Standort aus'); if (!helpShown && !Demo.on) { helpShown = true; setTimeout(openLocHelp, 600); } }
   else if (!live.fix) setGps('weak', 'Suche GPS');
+}
+function restartGPS() {
+  try { if (watchId != null) navigator.geolocation.clearWatch(watchId); } catch (e) {}
+  watchId = null; live.err = null; setGps('weak', 'Suche GPS'); startGPS();
+  try { navigator.geolocation.getCurrentPosition(p => { if (!Demo.on) onPos(p); }, onGpsErr, { enableHighAccuracy: true, timeout: 20000 }); } catch (e) {}
+}
+function openLocHelp() {
+  const denied = live.err === 1;
+  const sh = openSheet('Standort einrichten', `<p class="note" style="margin:-4px 4px 12px;font-size:15px">${denied ? 'iOS erlaubt Tempo gerade keinen Zugriff auf den Standort. Ohne Standort kann kein Tempo gemessen werden.' : 'Tempo wartet noch auf ein GPS-Signal. Halte das iPhone im Freien oder an ein Fenster.'}</p>
+   <div class="list glass">
+    <div class="row"><span class="ic" style="color:var(--accent)">1</span><span class="tx"><div class="t1" style="white-space:normal">Ortungsdienste einschalten</div><div class="t2" style="white-space:normal">Einstellungen › Datenschutz und Sicherheit › Ortungsdienste: einschalten. Dort unten „Safari-Websites“ auf „Beim Verwenden der App“ stellen, „Genauer Standort“ an.</div></span></div>
+    <div class="row"><span class="ic" style="color:var(--accent)">2</span><span class="tx"><div class="t1" style="white-space:normal">In Safari erlauben</div><div class="t2" style="white-space:normal">Öffne ${esc(location.host)} in Safari (nicht vom Home-Bildschirm). Tippe in der Adressleiste auf „aA“ › Website-Einstellungen › Standort › „Erlauben“.</div></span></div>
+    <div class="row"><span class="ic" style="color:var(--accent)">3</span><span class="tx"><div class="t1" style="white-space:normal">Zurück zu Tempo</div><div class="t2" style="white-space:normal">Schließe Tempo durch Hochwischen, öffne es neu und tippe auf „Erneut versuchen“. Erscheint die Frage „Standort erlauben“, wähle „Beim Verwenden der App“.</div></span></div></div>
+   <div class="btnrow"><button class="btn btn-acc press" id="loc-retry">Erneut versuchen</button></div>
+   <p class="note">Läuft Tempo in Safari statt vom Home-Bildschirm, kommt die Standortfrage zuverlässiger. Bleibt es dabei, melde dich bei mir.</p>`);
+  $('#loc-retry', sh.body).onclick = () => { unlockAudio(); restartGPS(); sh.close(); toast('Suche Standort …'); };
 }
 function setGps(q, txt) { live.q = q; const d = $('#gps-dot'); d.className = 'gps-dot ' + q; $('#gps-txt').textContent = txt; }
 function onPos(p) {
@@ -774,7 +792,7 @@ const SETTINGS = {
    <label class="row"><span class="ic">${ico('db')}</span><span class="tx"><div class="t1">Sicherung importieren</div><div class="t2">Datei aus einer früheren Sicherung wählen</div></span><input type="file" accept=".json,application/json" data-act-file style="display:none"></label>
    <button class="row" data-act="wipe"><span class="ic" style="color:var(--danger)">${ico('trash')}</span><span class="tx"><div class="t1" style="color:var(--danger)">Alle Aufzeichnungen löschen</div></span></button></div>
    <p class="note">Alles bleibt auf diesem Gerät. Es gibt kein Konto und keine Cloud. Wenn du Safari-Websitedaten löschst, sind auch die Aufzeichnungen weg, daher ab und zu sichern.</p>`,
-  about: () => `<div class="card glass" style="display:flex;gap:14px;align-items:center"><img src="icon-192.png" alt="" style="width:58px;height:58px;border-radius:14px"><div><div style="font-size:18px;font-weight:600">Tempo</div><div class="note" style="margin:2px 0 0">GPS-Tachometer · kostenlos, ohne Werbung</div></div></div>
+  about: () => `<div class="card glass" style="display:flex;gap:14px;align-items:center"><img src="icon-192.png" alt="" style="width:58px;height:58px;border-radius:14px"><div><div style="font-size:18px;font-weight:600">Tempo</div><div class="note" style="margin:2px 0 0">GPS-Tachometer · Version ${VERSION}</div></div></div>
    <div class="sec"><span>So misst Tempo</span></div><div class="card glass note" style="margin:0">Das Tempo kommt direkt vom GPS des iPhones. Ausreißer und schwache Signale werden herausgefiltert, das Höchsttempo zählt erst nach drei stimmigen Messungen. Bei freiem Himmel ist das sehr genau, in Tälern, Wäldern und zwischen Häusern schwankt es mehr.</div>
    <div class="sec"><span>Wichtig</span></div><div class="card glass note" style="margin:0">Als Web-App misst Tempo nur, solange der Bildschirm an ist. Für die Jackentasche gibt es den Taschenmodus. Bitte bediene das Handy nicht während der Fahrt.</div>
    <div class="sec"><span>Datenquellen</span></div><div class="card glass note" style="margin:0">Karten © OpenStreetMap-Mitwirkende, © CARTO. Tempolimits und Blitzer: OpenStreetMap über Overpass. Orte: Nominatim. Wetter: Open-Meteo.</div>
@@ -1054,7 +1072,8 @@ $('#map-rec').onclick = () => showView('tacho');
   g.addEventListener('pointerup', e => { if (x0 == null) return; const dx = e.clientX - x0, dy = e.clientY - y0; x0 = null;
     if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) { S.style = S.style === 'digital' ? 'zeiger' : 'digital'; save(); buildGauge(); renderSpeed(disp, true); } }); })();
 document.addEventListener('pointerdown', () => { lastTouch = Date.now(); setCalm(false); unlockAudio(); if (!wl) wake(); }, true);
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { wake(); applyTheme(); } else persistTrip(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { wake(); applyTheme(); if (S.welcomed && !Demo.on && (live.err === 1 || !live.fix)) restartGPS(); } else persistTrip(); });
+$('#gps-pill').onclick = () => { if (live.err === 1 || !live.fix) openLocHelp(); else toast(`GPS-Genauigkeit ±${Math.round(live.acc)} m`); };
 addEventListener('pagehide', persistTrip);
 
 /* ---------- Takt (1 s) ---------- */
