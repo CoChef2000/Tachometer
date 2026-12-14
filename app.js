@@ -11,7 +11,7 @@ const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const params = new URLSearchParams(location.search);
-const VERSION = '1.7';
+const VERSION = '1.8';
 
 /* ---------- Profile & Einheiten ---------- */
 const PROFILES = {
@@ -193,9 +193,23 @@ let helpShown = false;
 function onGpsErr(e) {
   live.err = e.code; live.errInfo = { code: e.code, msg: e.message || '', at: Date.now() };
   if (e.code !== 1 && !Demo.on) setTimeout(() => { if (!live.lastT || Date.now() - live.lastT > 15000) restartGPS(); }, 4000);
-  if (e.code === 1) { setGps('bad', 'Standort aus'); if (!helpShown && !Demo.on) { helpShown = true; setTimeout(openLocHelp, 600); } }
+  if (e.code === 1) {
+    setGps('bad', 'Standort aus'); if (!Demo.on) retryDenied();
+    if (!helpShown && !Demo.on) { helpShown = true; setTimeout(() => { if (live.err === 1) openLocHelp(); }, 9000); }
+  }
   else if (!live.fix) setGps('weak', 'Suche GPS');
 }
+/* Nach „Nicht erlauben“ oder während die iOS-Abfrage noch offen ist: leise weiter versuchen, bis die Erlaubnis da ist */
+let retryT = null;
+function retryDenied() {
+  if (retryT) return;
+  const tryOnce = () => {
+    if (live.err !== 1 || Demo.on) { retryT = null; return; }
+    try { navigator.geolocation.getCurrentPosition(p => { retryT = null; if (!Demo.on) { live.err = null; if (watchId != null) { try { navigator.geolocation.clearWatch(watchId); } catch (e) {} watchId = null; } startGPS(); onPos(p); } }, e => { if (e.code !== 1) { retryT = null; live.err = e.code; restartGPS(); } else retryT = setTimeout(tryOnce, 2500); }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }); } catch (e) { retryT = null; }
+  };
+  retryT = setTimeout(tryOnce, 1500);
+}
+try { navigator.permissions.query({ name: 'geolocation' }).then(r => { r.onchange = () => { if (r.state === 'granted') restartGPS(); }; }).catch(() => {}); } catch (e) {}
 function restartGPS() {
   try { if (watchId != null) navigator.geolocation.clearWatch(watchId); } catch (e) {}
   watchId = null; live.err = null; setGps('weak', 'Suche GPS'); startGPS();
