@@ -11,7 +11,7 @@ const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const params = new URLSearchParams(location.search);
-const VERSION = '1.4';
+const VERSION = '1.5';
 
 /* ---------- Profile & Einheiten ---------- */
 const PROFILES = {
@@ -185,12 +185,14 @@ function buildGauge(force) {
 const live = { fix: null, hist: [], v: 0, hdg: null, alt: null, acc: null, q: 'none', lastT: 0, err: null };
 let disp = 0, raf = 0, lastFrame = 0, watchId = null;
 function startGPS() {
+  healSoon();
   if (watchId != null || !('geolocation' in navigator)) { if (!('geolocation' in navigator)) setGps('bad', 'Kein GPS'); return; }
   watchId = navigator.geolocation.watchPosition(p => { if (!Demo.on) onPos(p); }, onGpsErr, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
 }
 let helpShown = false;
 function onGpsErr(e) {
-  live.err = e.code;
+  live.err = e.code; live.errInfo = { code: e.code, msg: e.message || '', at: Date.now() };
+  if (e.code !== 1 && !Demo.on) setTimeout(() => { if (!live.lastT || Date.now() - live.lastT > 15000) restartGPS(); }, 4000);
   if (e.code === 1) { setGps('bad', 'Standort aus'); if (!helpShown && !Demo.on) { helpShown = true; setTimeout(openLocHelp, 600); } }
   else if (!live.fix) setGps('weak', 'Suche GPS');
 }
@@ -203,12 +205,27 @@ function openLocHelp() {
   const denied = live.err === 1;
   const sh = openSheet('Standort einrichten', `<p class="note" style="margin:-4px 4px 12px;font-size:15px">${denied ? 'iOS erlaubt Tempo gerade keinen Zugriff auf den Standort. Ohne Standort kann kein Tempo gemessen werden.' : 'Tempo wartet noch auf ein GPS-Signal. Halte das iPhone im Freien oder an ein Fenster.'}</p>
    <div class="list glass">
-    <div class="row"><span class="ic" style="color:var(--accent)">1</span><span class="tx"><div class="t1" style="white-space:normal">Ortungsdienste einschalten</div><div class="t2" style="white-space:normal">Einstellungen › Datenschutz und Sicherheit › Ortungsdienste: einschalten. Dort unten „Safari-Websites“ auf „Beim Verwenden der App“ stellen, „Genauer Standort“ an.</div></span></div>
-    <div class="row"><span class="ic" style="color:var(--accent)">2</span><span class="tx"><div class="t1" style="white-space:normal">In Safari erlauben</div><div class="t2" style="white-space:normal">Öffne ${esc(location.host)} in Safari (nicht vom Home-Bildschirm). Tippe in der Adressleiste auf „aA“ › Website-Einstellungen › Standort › „Erlauben“.</div></span></div>
-    <div class="row"><span class="ic" style="color:var(--accent)">3</span><span class="tx"><div class="t1" style="white-space:normal">Zurück zu Tempo</div><div class="t2" style="white-space:normal">Schließe Tempo durch Hochwischen, öffne es neu und tippe auf „Erneut versuchen“. Erscheint die Frage „Standort erlauben“, wähle „Beim Verwenden der App“.</div></span></div></div>
+    <div class="row"><span class="ic" style="color:var(--accent)">1</span><span class="tx"><div class="t1" style="white-space:normal">Ortungsdienste einschalten</div><div class="t2" style="white-space:normal">Einstellungen › Datenschutz und Sicherheit › Ortungsdienste einschalten. Dort unten „Safari-Websites“ auf „Beim Verwenden der App“ stellen, „Genauer Standort“ an.</div></span></div>
+    <div class="row"><span class="ic" style="color:var(--accent)">2</span><span class="tx"><div class="t1" style="white-space:normal">Safari: Standort erlauben</div><div class="t2" style="white-space:normal">Einstellungen › Apps › Safari › Standort (bei älterem iOS: Einstellungen › Safari › Standort) auf „Erlauben“ stellen, für ${esc(location.host)} oder „Andere Websites“. Dann fragt iOS nicht bei jedem Start neu.</div></span></div>
+    <div class="row"><span class="ic" style="color:var(--accent)">3</span><span class="tx"><div class="t1" style="white-space:normal">Tempo neu starten</div><div class="t2" style="white-space:normal">Tempo durch Hochwischen schließen, neu öffnen und „Erneut versuchen“ tippen. Kommt die Frage „Standort erlauben“, „Beim Verwenden der App“ wählen.</div></span></div>
+    <div class="row"><span class="ic" style="color:var(--accent)">4</span><span class="tx"><div class="t1" style="white-space:normal">Falls es nicht hilft</div><div class="t2" style="white-space:normal">Symbol löschen, Adresse in Safari öffnen, Teilen › Zum Home-Bildschirm und, falls vorhanden, „Als Web-App öffnen“ ausschalten. Dann läuft Tempo in Safari, wo die Standortfrage zuverlässig funktioniert.</div></span></div></div>
    <div class="btnrow"><button class="btn btn-acc press" id="loc-retry">Erneut versuchen</button></div>
-   <p class="note">Läuft Tempo in Safari statt vom Home-Bildschirm, kommt die Standortfrage zuverlässiger. Bleibt es dabei, melde dich bei mir.</p>`);
+   <div class="btnrow"><button class="btn glass press gl" id="loc-diag">Diagnose öffnen</button></div>`);
   $('#loc-retry', sh.body).onclick = () => { unlockAudio(); restartGPS(); sh.close(); toast('Suche Standort …'); };
+  $('#loc-diag', sh.body).onclick = () => { sh.close(); openDiag(); };
+}
+
+/* Dauerhaftes Tageshöchsttempo (läuft auch ohne gestartete Fahrt, bleibt gespeichert) */
+const dayKey = () => new Date().toISOString().slice(0, 10);
+let maxBuf = [];
+function trackMax(f) {
+  if (f.acc > 30 || f.calc) { maxBuf = []; return; }
+  maxBuf.push(f.spd); if (maxBuf.length > 3) maxBuf.shift();
+  if (maxBuf.length < 3) return;
+  const m = Math.min(...maxBuf), P = PROF();
+  if (m > P.max / 3.6 * 1.3) return;
+  const key = dayKey(); if (!S.dayMax || S.dayMax.d !== key) S.dayMax = { d: key, v: 0 };
+  if (m > S.dayMax.v) { S.dayMax.v = m; save(); renderTiles(); }
 }
 function setGps(q, txt) { live.q = q; const d = $('#gps-dot'); d.className = 'gps-dot ' + q; $('#gps-txt').textContent = txt; }
 function onPos(p) {
@@ -229,11 +246,12 @@ function onPos(p) {
   if (prev && f.hdg == null) { const d = hav(prev, f); if (d > Math.max(4, f.acc * .5)) f.hdg = bearing(prev, f); }
   if (f.spd > 100) return; // unplausibler Sprung
   live.hist.push(f); if (live.hist.length > 15) live.hist.shift();
-  live.fix = f; live.lastT = Date.now(); live.acc = f.acc;
+  live.fix = f; live.lastT = Date.now(); live.acc = f.acc; live.count = (live.count || 0) + 1;
   const P = PROF();
   let v = f.spd < P.minMove * .8 ? 0 : f.spd;
   if (f.calc) v = live.v * .45 + v * .55;
   live.v = v;
+  trackMax(f);
   if (f.hdg != null && f.spd > P.minMove) live.hdg = f.hdg;
   if (f.alt != null && (f.altAcc == null || f.altAcc < 40)) live.alt = live.alt == null ? f.alt : live.alt + (f.alt - live.alt) * .4;
   setGps(f.acc <= 15 ? 'good' : f.acc <= 40 ? 'weak' : 'bad', f.acc <= 40 ? `GPS ±${Math.round(f.acc)} m` : 'Schwach');
@@ -554,7 +572,7 @@ const TILES = {
   dist: { l: 'Strecke', v: (st, uk) => vu(fDist(st.dist, uk)) },
   time: { l: 'Fahrzeit', v: st => vu(fDur(st.moving)) },
   avg: { l: 'Schnitt', v: (st, uk) => vu(fSpdU(st.moving > 0 ? st.dist / st.moving : 0, uk === 'pace' ? 'kmh' : uk)) },
-  max: { l: 'Maximum', v: (st, uk) => vu(fSpdU(st.max, uk === 'pace' ? 'kmh' : uk)) },
+  max: { get l() { return trip ? 'Maximum' : 'Maximum heute'; }, v: (st, uk) => vu(fSpdU((trip ? st.max : S.dayMax && S.dayMax.d === dayKey() ? S.dayMax.v : 0), uk === 'pace' ? 'kmh' : uk)) },
   up: { l: 'Höhenmeter', v: (st, uk) => vu(fAlt(st.up, uk)) },
   down: { l: 'Tiefenmeter', v: (st, uk) => vu(fAlt(st.down, uk)) },
   runs: { l: 'Abfahrten', v: st => `${nf(st.runs)}` },
@@ -873,7 +891,8 @@ const SETTINGS = {
    <div class="sec"><span>So misst Tempo</span></div><div class="card glass note" style="margin:0">Das Tempo kommt direkt vom GPS des iPhones. Ausreißer und schwache Signale werden herausgefiltert, das Höchsttempo zählt erst nach drei stimmigen Messungen. Bei freiem Himmel ist das sehr genau, in Tälern, Wäldern und zwischen Häusern schwankt es mehr.</div>
    <div class="sec"><span>Wichtig</span></div><div class="card glass note" style="margin:0">Als Web-App misst Tempo nur, solange der Bildschirm an ist. Für die Jackentasche gibt es den Taschenmodus. Bitte bediene das Handy nicht während der Fahrt.</div>
    <div class="sec"><span>Datenquellen</span></div><div class="card glass note" style="margin:0">Karten © OpenStreetMap-Mitwirkende, © CARTO. Tempolimits und Blitzer: OpenStreetMap über Overpass. Orte: Nominatim. Wetter: Open-Meteo.</div>
-   <div class="btnrow"><button class="btn glass press gl" data-act="demo">${ico('play')}${Demo.on ? 'Demo beenden' : 'Demofahrt'}</button><button class="btn glass press gl" data-act="welcome">${ico('info')}Einführung</button></div>`,
+   <div class="btnrow"><button class="btn glass press gl" data-act="demo">${ico('play')}${Demo.on ? 'Demo beenden' : 'Demofahrt'}</button><button class="btn glass press gl" data-act="welcome">${ico('info')}Einführung</button></div>
+   <div class="btnrow"><button class="btn glass press gl" data-act="diag">${ico('gauge2')}Diagnose</button></div>`,
 };
 const ACTIONS = {
   testSound: () => { unlockAudio(); setTimeout(() => { beep(); say('Tempolimit 50'); }, 120); },
@@ -883,6 +902,7 @@ const ACTIONS = {
     await DB.clear('trips'); await DB.clear('tracks'); tripsCache = null; toast('Alle Aufzeichnungen gelöscht'); render(); },
   demo: (e, render, sh) => { Demo.on ? Demo.stop() : Demo.start(); sh.close(); showView('tacho'); },
   welcome: (e, r, sh) => { sh.close(); welcome(); },
+  diag: () => openDiag(),
 };
 document.addEventListener('change', async e => {
   if (!e.target.matches('[data-act-file]')) return; const f = e.target.files[0]; if (!f) return;
@@ -912,6 +932,7 @@ function applyAll() { applyTheme(); renderUnit(); buildGauge(true); renderTiles(
 let devHeading = null, motion = null, sensorsOn = false;
 const tilt = { b0: null, g0: null };
 async function askMotion() {
+  healSoon();
   try { if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') await DeviceOrientationEvent.requestPermission(); } catch (e) {}
   try { if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') await DeviceMotionEvent.requestPermission(); } catch (e) {}
   attachSensors();
@@ -1135,6 +1156,73 @@ function welcome() {
   $('#w-go', sh.body).onclick = () => { unlockAudio(); askMotion(); startGPS(); S.welcomed = true; save(); sh.close(); wake(); };
 }
 
+/* ---------- Bildschirmhöhe reparieren (iOS schrumpft das Fenster nach Systemdialogen) ---------- */
+const maxH = { p: 0, l: 0 }; let healTries = 0;
+const orient = () => innerHeight >= innerWidth ? 'p' : 'l';
+function noteSize() {
+  const k = orient(), lim = k === 'p' ? Math.max(screen.width, screen.height) : Math.min(screen.width, screen.height);
+  if (innerHeight <= lim + 2 && innerHeight > maxH[k]) maxH[k] = innerHeight;
+}
+function healViewport() {
+  const els = [$('#app'), $('.bg'), $('#tabbar')].filter(Boolean);
+  els.forEach(e => { e.style.display = 'none'; }); void document.body.offsetHeight; els.forEach(e => { e.style.display = ''; });
+  const m = $('meta[name=viewport]'); if (m) { const c = m.getAttribute('content'); m.setAttribute('content', c.replace('maximum-scale=1', 'maximum-scale=1.01')); requestAnimationFrame(() => m.setAttribute('content', c)); }
+}
+function checkHeal() {
+  noteSize(); const k = orient();
+  if (maxH[k] - innerHeight <= 4) { healTries = 0; return; }
+  const ae = document.activeElement; if (ae && /^(INPUT|TEXTAREA)$/.test(ae.tagName)) return;
+  if (healTries++ < 3) { healViewport(); setTimeout(checkHeal, 450); }
+}
+const healSoon = () => [900, 2500, 6000].forEach(d => setTimeout(checkHeal, d));
+let healT; const sched = d => { clearTimeout(healT); healT = setTimeout(checkHeal, d); };
+addEventListener('resize', () => sched(350)); addEventListener('orientationchange', () => sched(700));
+addEventListener('pageshow', () => sched(250)); document.addEventListener('focusout', () => sched(250));
+noteSize(); setTimeout(checkHeal, 1500);
+
+/* ---------- Diagnose ---------- */
+let permState = 'unbekannt';
+function insets() {
+  const d = document.createElement('div'); d.style.cssText = 'position:fixed;visibility:hidden;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
+  document.body.append(d); const c = getComputedStyle(d); const r = [c.paddingTop, c.paddingRight, c.paddingBottom, c.paddingLeft].map(x => Math.round(parseFloat(x) || 0)); d.remove(); return r;
+}
+function diagRows() {
+  const vv = window.visualViewport, ua = (navigator.userAgent.match(/OS (\d+[_\d]*)/) || [])[1], f = live.fix, ei = live.errInfo, ins = insets();
+  return [
+    ['Version', `${VERSION} · iOS ${ua ? ua.replace(/_/g, '.') : '?'}`],
+    ['Modus', standalone ? 'Web-App vom Home-Bildschirm' : 'Safari-Tab'],
+    ['Fenster', `${innerWidth} × ${innerHeight}`],
+    ['Größtes Fenster bisher', `${Math.round(maxH.p)} hoch · ${Math.round(maxH.l)} quer`],
+    ['Bildschirm', `${screen.width} × ${screen.height}`],
+    ['Sichtbarer Bereich', vv ? `${Math.round(vv.width)} × ${Math.round(vv.height)}` : '–'],
+    ['Sicherer Rand', `oben ${ins[0]} · unten ${ins[2]}`],
+    ['Standort-Erlaubnis', permState],
+    ['Letzter Fehler', ei ? `Code ${ei.code}${ei.msg ? ' – ' + ei.msg : ''} (vor ${Math.round((Date.now() - ei.at) / 1000)} s)` : 'keiner'],
+    ['Positionen', `${live.count || 0} empfangen`],
+    ['Letzte Position', f ? `vor ${Math.round((Date.now() - live.lastT) / 1000)} s · ±${Math.round(f.acc)} m · ${f.spd == null ? 'kein Tempo' : nf(f.spd * 3.6, 1) + ' km/h'}` : 'noch keine'],
+    ['Sensoren', `${devHeading != null ? 'Kompass ok' : 'kein Kompass'} · ${motion ? 'Beschleunigung ok' : 'keine Beschleunigung'}`],
+    ['Offline-Speicher', navigator.serviceWorker && navigator.serviceWorker.controller ? 'aktiv' : 'nicht aktiv'],
+  ];
+}
+function openDiag() {
+  let tm;
+  const sh = openSheet('Diagnose', `<div class="list glass" id="dg-list"></div>
+   <div class="btnrow"><button class="btn btn-acc press" id="dg-loc">Standort jetzt anfragen</button></div><div class="note" id="dg-res"></div>
+   <div class="btnrow"><button class="btn glass press gl" id="dg-heal">Layout reparieren</button><button class="btn glass press gl" id="dg-copy">Kopieren</button></div>
+   <p class="note">Wenn etwas nicht funktioniert, schick mir einen Screenshot dieser Seite.</p>`, { onClose: () => clearInterval(tm) });
+  const render = () => { $('#dg-list', sh.body).innerHTML = diagRows().map(([k, v]) => `<div class="row"><span class="tx"><div class="t2" style="margin:0">${esc(k)}</div><div class="t1" style="white-space:normal;font-size:14.5px">${esc(v)}</div></span></div>`).join(''); };
+  try { navigator.permissions.query({ name: 'geolocation' }).then(r => { permState = { granted: 'erlaubt', denied: 'abgelehnt', prompt: 'wird gefragt' }[r.state] || r.state; render(); }).catch(() => { permState = 'nicht abfragbar'; render(); }); } catch (e) { permState = 'nicht abfragbar'; }
+  render(); tm = setInterval(render, 1000);
+  const res = $('#dg-res', sh.body);
+  $('#dg-loc', sh.body).onclick = () => {
+    unlockAudio(); res.textContent = 'Warte auf Antwort von iOS …';
+    try { navigator.geolocation.getCurrentPosition(p => { if (!Demo.on) onPos(p); res.textContent = `Position erhalten: ±${Math.round(p.coords.accuracy)} m`; }, e => { onGpsErr(e); res.textContent = `Fehler ${e.code}${e.message ? ': ' + e.message : ''}`; }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }); }
+    catch (e) { res.textContent = 'Standort wird von diesem Browser nicht unterstützt'; }
+  };
+  $('#dg-heal', sh.body).onclick = () => { healViewport(); toast('Layout neu berechnet'); };
+  $('#dg-copy', sh.body).onclick = async () => { try { await navigator.clipboard.writeText(diagRows().map(r => r.join(': ')).join('\n')); toast('Kopiert'); } catch (e) { toast('Kopieren nicht möglich'); } };
+}
+
 /* ---------- Ereignisse ---------- */
 $$('.tab').forEach(t => t.onclick = () => showView(t.dataset.v));
 $('#btn-profile').onclick = openProfiles;
@@ -1176,5 +1264,5 @@ if (params.get('demo')) { if (PROFILES[params.get('demo')]) { S.profile = params
 else if (!S.welcomed) setTimeout(welcome, 400); else { startGPS(); attachSensors(); }
 if (params.get('view')) showView(params.get('view'));
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
-window.__tempo = { Lifts, newStats, S, live, get trip() { return trip; }, startTrip, stopTrip, showView, openTrip, allTrips, openSettings, Demo, enterHud, enterPocket, openProfiles, openRecords, openCompass, openG, openZero, openParking, openWeather };
+window.__tempo = { openDiag, healViewport, maxH, Lifts, newStats, S, live, get trip() { return trip; }, startTrip, stopTrip, showView, openTrip, allTrips, openSettings, Demo, enterHud, enterPocket, openProfiles, openRecords, openCompass, openG, openZero, openParking, openWeather };
 })();
