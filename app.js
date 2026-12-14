@@ -1,0 +1,1084 @@
+/* Tempo – GPS-Tachometer. Läuft komplett im Browser, Daten bleiben auf dem Gerät. */
+'use strict';
+(() => {
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const ico = (id, st = '') => `<svg class="i"${st ? ` style="${st}"` : ''}><use href="#i-${id}"/></svg>`;
+const NF = {}; const nf = (v, d = 0) => (NF[d] ||= new Intl.NumberFormat('de-AT', { minimumFractionDigits: d, maximumFractionDigits: d })).format(v);
+const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
+const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+const params = new URLSearchParams(location.search);
+
+/* ---------- Profile & Einheiten ---------- */
+const PROFILES = {
+  auto: { name: 'Auto', noun: 'Fahrt', verb: 'Fahrt starten', max: 200, unit: 'kmh', limit: true, minMove: .7, accMax: 11, tiles: ['dist', 'time', 'avg', 'max'], fuel: true, desc: 'Tempolimit, Warnungen, HUD' },
+  moto: { name: 'Motorrad', noun: 'Ausfahrt', verb: 'Fahrt starten', max: 240, unit: 'kmh', limit: true, minMove: .7, accMax: 13, tiles: ['dist', 'time', 'avg', 'max'], fuel: true, desc: 'Tempolimit, Warnungen, G-Kräfte' },
+  rad: { name: 'Rad', noun: 'Radtour', verb: 'Tour starten', max: 60, unit: 'kmh', limit: false, minMove: .6, accMax: 6, tiles: ['dist', 'time', 'avg', 'up'], desc: 'Schnitt, Höhenmeter' },
+  ski: { name: 'Ski', noun: 'Skitag', verb: 'Skitag starten', max: 120, unit: 'kmh', limit: false, minMove: .8, accMax: 7, tiles: ['max', 'runs', 'down', 'dist'], desc: 'Höchsttempo, Abfahrten, Tiefenmeter' },
+  lauf: { name: 'Laufen', noun: 'Lauf', verb: 'Lauf starten', max: 24, unit: 'pace', limit: false, minMove: .45, accMax: 4, tiles: ['dist', 'time', 'pace', 'up'], desc: 'Pace in min/km' },
+  boot: { name: 'Boot', noun: 'Törn', verb: 'Törn starten', max: 40, unit: 'kn', limit: false, minMove: .3, accMax: 5, tiles: ['dist', 'time', 'avg', 'course'], desc: 'Knoten, Kurs' },
+};
+const PICON = { auto: 'auto', moto: 'moto', rad: 'rad', ski: 'ski', lauf: 'lauf', boot: 'boot' };
+const UNITS = {
+  kmh: { f: 3.6, lbl: 'km/h', dist: 'km', df: 1 / 1000, say: 'Kilometer pro Stunde' },
+  mph: { f: 2.236936, lbl: 'mph', dist: 'mi', df: 1 / 1609.344, say: 'Meilen pro Stunde' },
+  kn: { f: 1.943844, lbl: 'kn', dist: 'sm', df: 1 / 1852, say: 'Knoten' },
+  pace: { f: 3.6, lbl: 'min/km', dist: 'km', df: 1 / 1000, say: 'Kilometer pro Stunde' },
+};
+const THEMES = [
+  ['natur', 'Natur', '#4a4640', '#d6bd8e'], ['schwarz', 'Schwarz', '#1f1f22', '#c9ced6'], ['weiss', 'Weiß', '#e4e1da', '#9a7a45'],
+  ['wueste', 'Wüste', '#5c4f43', '#e4c08b'], ['blau', 'Blau', '#323d49', '#a9cbed'],
+];
+
+/* ---------- Einstellungen ---------- */
+const DEF = {
+  theme: 'natur', profile: 'auto', units: { auto: 'kmh', moto: 'kmh', rad: 'kmh', ski: 'kmh', lauf: 'pace', boot: 'kn' },
+  style: 'zeiger', scale: {}, hand: 'rechts', limitShow: true, tolerance: 5, warnSound: true, warnVoice: true, voice: true,
+  ownLimit: 0, cameras: false, hudMirror: true, fuelUse: 6.5, fuelPrice: 1.65, parking: null, autoPark: true,
+  zeroTarget: 1, zeroResults: [], keepAwake: 'immer', autoNight: true, welcomed: false,
+};
+let S;
+try { S = Object.assign(structuredClone(DEF), JSON.parse(localStorage.getItem('tempo.s') || '{}')); } catch (e) { S = structuredClone(DEF); }
+S.units = Object.assign({}, DEF.units, S.units);
+const save = () => { try { localStorage.setItem('tempo.s', JSON.stringify(S)); } catch (e) {} };
+const PROF = (k = S.profile) => PROFILES[k] || PROFILES.auto;
+const unitKey = () => S.units[S.profile] || PROF().unit;
+const U = () => UNITS[unitKey()];
+const spdUnit = () => unitKey() === 'pace' ? UNITS.kmh : U();
+
+/* ---------- Mathe ---------- */
+const R = 6371008.8, rad = Math.PI / 180;
+function hav(a, b) {
+  const dLat = (b.lat - a.lat) * rad, dLon = (b.lon - a.lon) * rad;
+  const x = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(x)));
+}
+function bearing(a, b) {
+  const y = Math.sin((b.lon - a.lon) * rad) * Math.cos(b.lat * rad);
+  const x = Math.cos(a.lat * rad) * Math.sin(b.lat * rad) - Math.sin(a.lat * rad) * Math.cos(b.lat * rad) * Math.cos((b.lon - a.lon) * rad);
+  return (Math.atan2(y, x) / rad + 360) % 360;
+}
+const angDiff = (a, b) => { const d = Math.abs(((a - b) % 360 + 540) % 360 - 180); return d; };
+const angDiff180 = (a, b) => { const d = angDiff(a, b); return Math.min(d, 180 - d); };
+const CARD = ['N', 'NO', 'O', 'SO', 'S', 'SW', 'W', 'NW'];
+const cardinal = h => CARD[Math.round(((h % 360) + 360) % 360 / 45) % 8];
+function sunElev(lat, lon, date = new Date()) {
+  const d = (date - Date.UTC(2000, 0, 1, 12)) / 864e5;
+  const g = (357.529 + .98560028 * d) % 360, q = (280.459 + .98564736 * d) % 360;
+  const L = q + 1.915 * Math.sin(g * rad) + .02 * Math.sin(2 * g * rad), e = 23.439 - .00000036 * d;
+  const RA = Math.atan2(Math.cos(e * rad) * Math.sin(L * rad), Math.cos(L * rad)) / rad;
+  const dec = Math.asin(Math.sin(e * rad) * Math.sin(L * rad)) / rad;
+  const H = ((18.697374558 + 24.06570982441908 * d) % 24) * 15 + lon - RA;
+  return Math.asin(Math.sin(lat * rad) * Math.sin(dec * rad) + Math.cos(lat * rad) * Math.cos(dec * rad) * Math.cos(H * rad)) / rad;
+}
+const isNight = () => { const f = live.fix || { lat: 48.2, lon: 16.37 }; return sunElev(f.lat, f.lon) < -3; };
+
+/* ---------- Formatierung ---------- */
+function fSpd(ms, uk = unitKey()) {
+  if (uk === 'pace') { if (ms < .4) return '–:––'; const s = Math.round(1000 / ms); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }
+  return nf(Math.round(ms * UNITS[uk].f));
+}
+const fSpdU = (ms, uk = unitKey()) => [fSpd(ms, uk), UNITS[uk].lbl];
+function fDist(m, uk = unitKey()) { const x = m * UNITS[uk].df; return [nf(x, x < 10 ? 2 : x < 100 ? 1 : 0), UNITS[uk].dist]; }
+function fDur(s) { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), ss = s % 60;
+  return h ? [`${h}:${String(m).padStart(2, '0')}`, 'h'] : [`${m}:${String(ss).padStart(2, '0')}`, 'min']; }
+function fDurLong(s) { s = Math.round(s / 60); const h = Math.floor(s / 60), m = s % 60; return h ? `${h} h ${m} min` : `${m} min`; }
+function fAlt(m, uk = unitKey()) { return uk === 'mph' ? [nf(Math.round(m * 3.28084)), 'ft'] : [nf(Math.round(m)), 'm']; }
+const fDate = t => new Date(t).toLocaleDateString('de-AT', { weekday: 'short', day: 'numeric', month: 'short' });
+const fTime = t => new Date(t).toLocaleTimeString('de-AT', { hour: '2-digit', minute: '2-digit' });
+const vu = ([v, u]) => `${v}<small>${u}</small>`;
+
+/* ---------- Speicher (IndexedDB) ---------- */
+const DB = {
+  open() { return this.p ||= new Promise((res, rej) => { const r = indexedDB.open('tempo', 1);
+    r.onupgradeneeded = () => { const d = r.result; d.createObjectStore('trips', { keyPath: 'id' }); d.createObjectStore('tracks', { keyPath: 'id' }); };
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); },
+  async run(store, mode, fn) { const d = await this.open(); return new Promise((res, rej) => { const t = d.transaction(store, mode); const r = fn(t.objectStore(store));
+    t.oncomplete = () => res(r && r.result); t.onerror = () => rej(t.error); }); },
+  all: s => DB.run(s, 'readonly', st => st.getAll()), get: (s, id) => DB.run(s, 'readonly', st => st.get(id)),
+  put: (s, v) => DB.run(s, 'readwrite', st => st.put(v)), del: (s, id) => DB.run(s, 'readwrite', st => st.delete(id)), clear: s => DB.run(s, 'readwrite', st => st.clear()),
+};
+let tripsCache = null;
+async function allTrips() { if (!tripsCache) { try { tripsCache = (await DB.all('trips')) || []; } catch (e) { tripsCache = []; } tripsCache.sort((a, b) => b.start - a.start); } return tripsCache; }
+
+/* ---------- Ton & Sprache ---------- */
+let ac = null, audioReady = false;
+function unlockAudio() {
+  if (audioReady) return; audioReady = true;
+  try { ac = new (window.AudioContext || window.webkitAudioContext)(); ac.resume(); } catch (e) {}
+  try { if ('speechSynthesis' in window) { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } } catch (e) {}
+}
+function beep(kind = 'warn') {
+  if (!S.warnSound || !ac) return;
+  try { if (ac.state === 'suspended') ac.resume(); const t = ac.currentTime;
+    const notes = kind === 'cam' ? [1046, 784, 1046] : kind === 'ok' ? [660, 990] : [988, 740];
+    notes.forEach((f, i) => { const o = ac.createOscillator(), g = ac.createGain(); o.type = 'sine'; o.frequency.value = f;
+      const s = t + i * .17; g.gain.setValueAtTime(0, s); g.gain.linearRampToValueAtTime(.32, s + .02); g.gain.exponentialRampToValueAtTime(.001, s + .3);
+      o.connect(g).connect(ac.destination); o.start(s); o.stop(s + .32); });
+  } catch (e) {}
+}
+function say(text) {
+  if (!S.voice || !('speechSynthesis' in window)) return;
+  try { const u = new SpeechSynthesisUtterance(text); u.lang = 'de-DE'; u.rate = 1.02;
+    const v = speechSynthesis.getVoices().find(v => /^de/i.test(v.lang)); if (v) u.voice = v; speechSynthesis.speak(u); } catch (e) {}
+}
+
+/* ---------- Toast ---------- */
+let toastT;
+function toast(msg, ms = 2600) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), ms); }
+
+/* ---------- Tachometer-Zifferblatt ---------- */
+let gKey = '', gMax = 200;
+const polar = (r, deg) => [150 + r * Math.cos(deg * rad), 150 + r * Math.sin(deg * rad)];
+function arc(r, a0, a1) { const [x0, y0] = polar(r, a0), [x1, y1] = polar(r, a1);
+  return `M${x0.toFixed(2)} ${y0.toFixed(2)}A${r} ${r} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`; }
+function scaleMax() {
+  const su = spdUnit(); const ov = S.scale[S.profile];
+  const raw = ov ? ov : PROF().max * su.f / 3.6;
+  const step = stepFor(raw); return Math.ceil(raw / step[0] - 1e-9) * step[0];
+}
+function stepFor(max) { for (const s of [[2, .5], [5, 1], [10, 2], [20, 5], [25, 5], [40, 10], [50, 10], [100, 20]]) if (max / s[0] <= 7) return s; return [100, 20]; }
+function buildGauge(force) {
+  const max = scaleMax(), key = max + '|' + unitKey();
+  $('#gauge').classList.toggle('digital', S.style === 'digital');
+  if (!force && key === gKey) return; gKey = key; gMax = max;
+  const [step, minor] = stepFor(max); let ticks = '', labels = '';
+  for (let v = 0; v <= max + 1e-6; v += minor) {
+    const a = 135 + 270 * v / max, major = Math.abs(v / step - Math.round(v / step)) < 1e-6;
+    const [x0, y0] = polar(major ? 118 : 122, a), [x1, y1] = polar(128, a);
+    ticks += `<line x1="${x0.toFixed(2)}" y1="${y0.toFixed(2)}" x2="${x1.toFixed(2)}" y2="${y1.toFixed(2)}" stroke-width="${major ? 2.2 : 1.1}" style="stroke:var(${major ? '--ink-2' : '--ink-3'})" stroke-linecap="round"/>`;
+    if (major) { const [lx, ly] = polar(103, a); labels += `<text x="${lx.toFixed(1)}" y="${(ly + 4.5).toFixed(1)}">${nf(v)}</text>`; }
+  }
+  $('#gsvg').innerHTML = `<defs>
+<linearGradient id="gb" x1="0" y1="0" x2="1" y2="1"><stop offset="0" style="stop-color:var(--bz-1)"/><stop offset=".27" style="stop-color:var(--bz-2)"/><stop offset=".5" style="stop-color:var(--bz-3)"/><stop offset=".74" style="stop-color:var(--bz-4)"/><stop offset="1" style="stop-color:var(--bz-3)"/></linearGradient>
+<linearGradient id="gb2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" style="stop-color:var(--bz-3)"/><stop offset=".55" style="stop-color:var(--bz-2)"/><stop offset="1" style="stop-color:var(--bz-1)"/></linearGradient>
+<radialGradient id="gf" cx=".42" cy=".34" r=".8"><stop offset="0" style="stop-color:var(--face-1)"/><stop offset="1" style="stop-color:var(--face-2)"/></radialGradient>
+<linearGradient id="ga" x1="0" y1="1" x2="1" y2="0"><stop offset="0" style="stop-color:var(--accent-lo)"/><stop offset=".55" style="stop-color:var(--accent)"/><stop offset="1" style="stop-color:var(--accent-hi)"/></linearGradient>
+<linearGradient id="gn" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--accent-hi)"/><stop offset=".5" style="stop-color:var(--accent)"/><stop offset="1" style="stop-color:var(--accent-lo)"/></linearGradient>
+<linearGradient id="gd" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".2"/><stop offset=".6" stop-color="#fff" stop-opacity=".02"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+<radialGradient id="gs"><stop offset="0" stop-color="#fff" stop-opacity=".28"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+<radialGradient id="gi" r=".5"><stop offset=".86" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".55"/></radialGradient>
+<pattern id="gt" patternUnits="userSpaceOnUse" width="160" height="160"><image href="titan.png" width="160" height="160"/></pattern>
+<clipPath id="gc"><circle cx="150" cy="150" r="133"/></clipPath></defs>
+<circle cx="150" cy="150" r="147.5" fill="url(#gb)"/>
+<circle cx="150" cy="150" r="147.5" fill="url(#gt)" opacity=".55" style="mix-blend-mode:overlay"/>
+<circle cx="150" cy="150" r="141" fill="url(#gb2)"/>
+<circle cx="150" cy="150" r="136.5" fill="#000" opacity=".55"/>
+<circle cx="150" cy="150" r="134" fill="url(#gf)"/>
+<circle cx="150" cy="150" r="134" fill="url(#gt)" opacity=".28" style="mix-blend-mode:overlay"/>
+<circle cx="150" cy="150" r="134" fill="url(#gi)"/>
+<path d="${arc(116, 135, 405)}" fill="none" style="stroke:var(--track)" stroke-width="6" stroke-linecap="round"/>
+<path id="g-prog" d="${arc(116, 135, 405)}" fill="none" stroke="url(#ga)" stroke-width="6" stroke-linecap="round" pathLength="1000" stroke-dasharray="1000" stroke-dashoffset="1000" opacity="0"/>
+<g class="g-ticks">${ticks}</g>
+<g class="g-labels" style="fill:var(--ink-2)" font-size="12.5" text-anchor="middle" font-family="-apple-system,system-ui,sans-serif">${labels}</g>
+<line id="g-lim" x1="0" y1="0" x2="0" y2="0" stroke="#e0574c" stroke-width="3.5" stroke-linecap="round" opacity="0"/>
+<g id="needle" transform="rotate(135 150 150)"><polygon points="232,149.1 281,147.2 281,152.8 232,150.9" fill="url(#gn)"/><line x1="236" y1="149.4" x2="280" y2="148" stroke="#fff" stroke-opacity=".55" stroke-width=".6"/></g>
+<g class="dome" id="dome" clip-path="url(#gc)"><ellipse cx="150" cy="58" rx="160" ry="92" fill="url(#gd)"/><circle cx="96" cy="74" r="70" fill="url(#gs)"/></g>`;
+  renderSpeed(disp, true); renderLimit();
+}
+
+/* ---------- Live-GPS ---------- */
+const live = { fix: null, hist: [], v: 0, hdg: null, alt: null, acc: null, q: 'none', lastT: 0, err: null };
+let disp = 0, raf = 0, lastFrame = 0, watchId = null;
+function startGPS() {
+  if (watchId != null || !('geolocation' in navigator)) { if (!('geolocation' in navigator)) setGps('bad', 'Kein GPS'); return; }
+  watchId = navigator.geolocation.watchPosition(p => { if (!Demo.on) onPos(p); }, onGpsErr, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+}
+function onGpsErr(e) {
+  live.err = e.code;
+  if (e.code === 1) { setGps('bad', 'Kein Zugriff'); toast('Standort ist gesperrt. Erlaube ihn in den iPhone-Einstellungen unter Datenschutz › Ortungsdienste.', 6000); }
+  else if (!live.fix) setGps('weak', 'Suche GPS');
+}
+function setGps(q, txt) { live.q = q; const d = $('#gps-dot'); d.className = 'gps-dot ' + q; $('#gps-txt').textContent = txt; }
+function onPos(p) {
+  const c = p.coords;
+  const f = { t: p.timestamp || Date.now(), lat: c.latitude, lon: c.longitude, acc: c.accuracy || 999,
+    alt: c.altitude == null || isNaN(c.altitude) ? null : c.altitude, altAcc: c.altitudeAccuracy ?? null,
+    spd: c.speed == null || isNaN(c.speed) || c.speed < 0 ? null : c.speed, hdg: c.heading == null || isNaN(c.heading) || c.heading < 0 ? null : c.heading };
+  const prev = live.fix;
+  if (prev && f.t - prev.t < 50) return;
+  if (f.spd == null) {
+    // Ersatz: Tempo aus Positionen über ein Fenster, in dem die Bewegung größer als die Ungenauigkeit ist
+    f.spd = 0; f.calc = true;
+    for (let i = live.hist.length - 1; i >= 0; i--) {
+      const h = live.hist[i], dt = (f.t - h.t) / 1000; if (dt > 12) break;
+      const d = hav(h, f); if (d > Math.max(f.acc, h.acc) * .8 && dt > .5) { f.spd = d / dt; break; }
+    }
+  }
+  if (prev && f.hdg == null) { const d = hav(prev, f); if (d > Math.max(4, f.acc * .5)) f.hdg = bearing(prev, f); }
+  if (f.spd > 100) return; // unplausibler Sprung
+  live.hist.push(f); if (live.hist.length > 15) live.hist.shift();
+  live.fix = f; live.lastT = Date.now(); live.acc = f.acc;
+  const P = PROF();
+  let v = f.spd < P.minMove * .8 ? 0 : f.spd;
+  if (f.calc) v = live.v * .45 + v * .55;
+  live.v = v;
+  if (f.hdg != null && f.spd > P.minMove) live.hdg = f.hdg;
+  if (f.alt != null && (f.altAcc == null || f.altAcc < 40)) live.alt = live.alt == null ? f.alt : live.alt + (f.alt - live.alt) * .4;
+  setGps(f.acc <= 15 ? 'good' : f.acc <= 40 ? 'weak' : 'bad', f.acc <= 40 ? `GPS ±${Math.round(f.acc)} m` : 'Schwach');
+  kick();
+  if (trip && trip.status === 'rec') recordFix(f);
+  Limits.onFix(f); Cams.onFix(f); Zero.onFix(f);
+  updateMeta(); mapOnFix(f); warnCheck();
+  if (!wxCache && f.acc < 200) loadWeather(true);
+}
+function kick() { if (!raf) { lastFrame = performance.now(); raf = requestAnimationFrame(frame); } }
+function frame(ts) {
+  const dt = Math.min(.1, (ts - lastFrame) / 1000); lastFrame = ts;
+  disp += (live.v - disp) * (1 - Math.exp(-dt * 4.2)); if (Math.abs(live.v - disp) < .004) disp = live.v;
+  renderSpeed(disp); raf = disp !== live.v ? requestAnimationFrame(frame) : 0;
+}
+let lastTxt = '';
+function renderSpeed(ms, force) {
+  const su = spdUnit(), val = ms * su.f, frac = clamp(val / gMax, 0, 1);
+  const n = $('#needle'); if (n) n.setAttribute('transform', `rotate(${(135 + 270 * frac).toFixed(2)} 150 150)`);
+  const pg = $('#g-prog'); if (pg) { pg.setAttribute('stroke-dashoffset', (1000 * (1 - frac)).toFixed(1)); pg.setAttribute('opacity', frac > .004 ? 1 : 0); }
+  const txt = fSpd(ms);
+  if (txt !== lastTxt || force) {
+    lastTxt = txt; $('#g-speed').textContent = txt; $('#map-v').textContent = txt; $('#hud-speed').textContent = txt;
+    const big = txt.length >= 4 ? (S.style === 'digital' ? '30cqw' : '24cqw') : ''; $('#g-speed').style.fontSize = big;
+  }
+}
+function updateMeta() {
+  const uk = unitKey();
+  $('#m-head').textContent = live.hdg != null && live.v > 0 ? `${cardinal(live.hdg)} ${Math.round(live.hdg)}°` : '–';
+  $('#m-alt').textContent = live.alt != null ? fAlt(live.alt, uk).join(' ') : '–';
+}
+
+/* ---------- Aufzeichnung ---------- */
+let trip = null;
+const newStats = () => ({ dist: 0, moving: 0, max: 0, up: 0, down: 0, runs: 0, runVert: 0, runList: [], buf: [], prev: null, altS: null, altRef: null, phase: 'up', peak: null, low: null, runTop: null, runMax: 0, lastPt: 0 });
+function startTrip() {
+  unlockAudio();
+  trip = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), profile: S.profile, start: Date.now(), status: 'rec', paused: 0, pauseAt: null, pts: [], st: newStats() };
+  if (routeL) routeL.setLatLngs([]);
+  persistTrip(); renderCtrl(); renderTiles(); wake(); beep('ok');
+  toast(`${PROF().noun} wird aufgezeichnet`);
+}
+function pauseTrip() { if (!trip) return; trip.status = 'pause'; trip.pauseAt = Date.now(); trip.st.prev = null; trip.st.buf = []; persistTrip(); renderCtrl(); }
+function resumeTrip() { if (!trip) return; trip.paused += Date.now() - (trip.pauseAt || Date.now()); trip.pauseAt = null; trip.status = 'rec'; persistTrip(); renderCtrl(); unlockAudio(); }
+const elapsed = t => (t.pauseAt || Date.now()) - t.start - t.paused;
+function recordFix(f) {
+  const st = trip.st, P = PROF(trip.profile);
+  if (f.acc > 50) return;
+  const v = f.spd || 0;
+  const altOk = f.alt != null && (f.altAcc == null || f.altAcc <= 25);
+  if (altOk) st.altS = st.altS == null ? f.alt : st.altS + (f.alt - st.altS) * .35;
+  const p = st.prev;
+  if (p) {
+    const dt = (f.t - p.t) / 1000; if (dt <= 0) return;
+    const d = hav(p, f), moving = v >= P.minMove;
+    if (dt <= 30) { if (moving) { st.dist += d; st.moving += dt; } }
+    else if (d > 50 && d / dt < P.max / 3.6 * 1.3) { st.dist += d; st.moving += dt; } // Lücke (z. B. Tunnel)
+    // Höchsttempo erst nach drei stimmigen Messungen
+    if (f.acc <= 25 && dt <= 3) {
+      st.buf.push(v); if (st.buf.length > 3) st.buf.shift();
+      if (st.buf.length === 3 && Math.abs(st.buf[2] - st.buf[1]) / dt <= P.accMax && Math.abs(st.buf[1] - st.buf[0]) / dt <= P.accMax) {
+        const c = Math.min(...st.buf); if (c > st.max) st.max = c; if (st.phase === 'down' && c > st.runMax) st.runMax = c;
+      }
+    } else st.buf = [];
+  }
+  if (altOk) {
+    const a = st.altS;
+    if (st.altRef == null) st.altRef = a;
+    else if (a - st.altRef >= 4) { st.up += a - st.altRef; st.altRef = a; }
+    else if (st.altRef - a >= 4) { st.down += st.altRef - a; st.altRef = a; }
+    if (st.peak == null) st.peak = a;
+    if (st.phase !== 'down') { if (a > st.peak) st.peak = a; if (st.peak - a >= 25) { st.phase = 'down'; st.runTop = st.peak; st.low = a; st.runMax = 0; } }
+    else { if (a < st.low) st.low = a; if (a - st.low >= 25) { endRun(); st.phase = 'up'; st.peak = a; } }
+  }
+  if (!st.lastPt || f.t - st.lastPt >= 900) {
+    trip.pts.push([f.t, +f.lat.toFixed(6), +f.lon.toFixed(6), f.alt == null ? null : Math.round(f.alt * 10) / 10, Math.round(v * 100) / 100, Math.round(f.acc)]);
+    st.lastPt = f.t; if (routeL) routeL.addLatLng([f.lat, f.lon]);
+  }
+  st.prev = { t: f.t, lat: f.lat, lon: f.lon };
+}
+function endRun() {
+  const st = trip.st; st.runs++; st.runVert += st.runTop - st.low;
+  st.runList.push({ top: Math.round(st.runTop), low: Math.round(st.low), max: st.runMax, t: Date.now() });
+  if (trip.profile === 'ski') say(`Abfahrt ${st.runs}. Höchsttempo ${fSpd(st.runMax)} ${U().say}.`);
+}
+function persistTrip() { try { if (trip) { trip.savedAt = Date.now(); localStorage.setItem('tempo.cur', JSON.stringify(trip)); } else localStorage.removeItem('tempo.cur'); } catch (e) {} }
+async function stopTrip() {
+  if (!trip) return;
+  const t = trip, st = t.st;
+  if (t.status === 'rec') { t.pauseAt = Date.now(); }
+  if (st.phase === 'down' && st.runTop - st.low >= 25) { st.runs++; st.runVert += st.runTop - st.low; st.runList.push({ top: Math.round(st.runTop), low: Math.round(st.low), max: st.runMax }); }
+  trip = null; persistTrip(); renderCtrl(); renderTiles(); release();
+  if (t.pts.length < 3 || st.dist < 30) { toast('Zu kurz – nicht gespeichert'); return; }
+  const last = t.pts[t.pts.length - 1], first = t.pts[0];
+  const sum = { id: t.id, profile: t.profile, name: `${PROF(t.profile).noun} am ${new Date(t.start).toLocaleDateString('de-AT', { day: 'numeric', month: 'long' })}`,
+    start: t.start, end: last[0], dur: elapsed(t) / 1000, moving: st.moving, dist: st.dist, max: st.max, avg: st.moving > 0 ? st.dist / st.moving : 0,
+    up: st.up, down: st.down, runs: st.runs, runVert: st.runVert, runList: st.runList, a: [first[1], first[2]], b: [last[1], last[2]], n: t.pts.length };
+  try { await DB.put('tracks', { id: t.id, pts: t.pts }); await DB.put('trips', sum); } catch (e) { toast('Speichern fehlgeschlagen'); return; }
+  tripsCache = null; beep('ok');
+  if (S.autoPark && (t.profile === 'auto' || t.profile === 'moto')) { S.parking = { lat: last[1], lon: last[2], t: Date.now() }; save(); updateParkMarker(); }
+  toast(`Gespeichert · ${fDist(st.dist, S.units[t.profile]).join(' ')}`);
+  if (curView === 'fahrten') renderTrips();
+  nameTrip(sum);
+}
+async function placeName(lat, lon) {
+  try { const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}&zoom=12&accept-language=de`);
+    const j = await r.json(); const a = j.address || {}; return a.city || a.town || a.village || a.municipality || a.suburb || a.county || null; } catch (e) { return null; }
+}
+async function nameTrip(sum) {
+  const A = await placeName(sum.a[0], sum.a[1]); await new Promise(r => setTimeout(r, 1200));
+  const B = await placeName(sum.b[0], sum.b[1]); if (!A && !B) return;
+  sum.name = A && B && A !== B ? `${A} → ${B}` : (A || B); sum.auto = true;
+  try { await DB.put('trips', sum); tripsCache = null; if (curView === 'fahrten') renderTrips(); } catch (e) {}
+}
+
+/* ---------- Tempolimit (OpenStreetMap) ---------- */
+const OVP = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
+async function overpass(q) {
+  for (const u of OVP) { try { const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 12000);
+    const r = await fetch(u, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctl.signal });
+    clearTimeout(tm); if (r.ok) return await r.json(); } catch (e) {} }
+  throw new Error('overpass');
+}
+const IMPLICIT = { urban: 50, rural: 100, motorway: 130, trunk: 100, living_street: 5, walk: 7, bicycle_road: 30 };
+const IMPL_C = { DE: { rural: 100, motorway: null, living_street: 7 }, CH: { rural: 80, motorway: 120 }, IT: { rural: 90 }, FR: { rural: 80 }, CZ: { rural: 90 }, SI: { rural: 90 }, HU: { rural: 90 } };
+function parseMax(tags) {
+  for (const k of ['maxspeed', 'maxspeed:forward', 'zone:maxspeed', 'maxspeed:type', 'source:maxspeed']) {
+    const v = (tags[k] || '').trim(); if (!v) continue;
+    if (/^\d+$/.test(v)) return +v;
+    let m = v.match(/^(\d+)\s*mph$/); if (m) return Math.round(+m[1] * 1.609344);
+    if (v === 'none' || v === 'signals') return null;
+    if (v === 'walk') return 7;
+    m = v.match(/^([A-Z]{2}):(?:zone)?:?(\d+)$/); if (m) return +m[2];
+    m = v.match(/^([A-Z]{2}):([a-z_]+)$/); if (m) { const c = IMPL_C[m[1]] || {}; const x = m[2] in c ? c[m[2]] : IMPLICIT[m[2]]; if (x !== undefined) return x; }
+  }
+  return undefined;
+}
+function nearestOnWay(f, geom) {
+  const kx = Math.cos(f.lat * rad) * 111320, ky = 110540; let best = { d: 1e9, b: 0 };
+  for (let i = 1; i < geom.length; i++) {
+    const ax = (geom[i - 1].lon - f.lon) * kx, ay = (geom[i - 1].lat - f.lat) * ky, bx = (geom[i].lon - f.lon) * kx, by = (geom[i].lat - f.lat) * ky;
+    const dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy || 1, t = clamp(-(ax * dx + ay * dy) / L2, 0, 1);
+    const d = Math.hypot(ax + t * dx, ay + t * dy); if (d < best.d) best = { d, b: (Math.atan2(dx, dy) / rad + 360) % 360 };
+  }
+  return best;
+}
+const Limits = {
+  cur: null, last: null, ts: 0, busy: false,
+  onFix(f) {
+    if (!PROF().limit || !S.limitShow || Demo.on || this.busy || f.acc > 40) return;
+    const now = Date.now(), moved = this.last ? hav(this.last, f) : 1e9;
+    if (moved < 40) return;
+    if (now - this.ts < 7000 && moved < 300) return;
+    this.query(f);
+  },
+  async query(f) {
+    this.busy = true; this.ts = Date.now(); this.last = { lat: f.lat, lon: f.lon };
+    try {
+      const j = await overpass(`[out:json][timeout:10];way(around:28,${f.lat.toFixed(6)},${f.lon.toFixed(6)})[highway~"^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street|service|road)$"];out tags geom;`);
+      let best = null;
+      for (const w of j.elements || []) { if (!w.geometry) continue;
+        const n = nearestOnWay(f, w.geometry); let sc = n.d;
+        if (f.hdg != null && live.v > 3) sc += angDiff180(n.b, f.hdg) > 35 ? 30 : 0;
+        if (w.tags.highway === 'service') sc += 10;
+        if (!best || sc < best.sc) best = { sc, w }; }
+      if (best) { const lim = parseMax(best.w.tags); if (lim !== undefined) this.cur = lim; else if (best.w.tags.highway === 'motorway' && !this.cur) this.cur = null; else if (best.sc < 20) this.cur = null; }
+    } catch (e) {}
+    this.busy = false; renderLimit(); warnCheck();
+  },
+};
+function renderLimit() {
+  const el = $('#limit'), P = PROF(), show = P.limit && S.limitShow;
+  el.classList.toggle('hidden', !show);
+  const lim = Limits.cur, su = spdUnit();
+  const txt = lim ? nf(su === UNITS.kmh ? lim : Math.round(lim * su.f / 3.6 / 5) * 5) : '–';
+  el.textContent = txt; el.classList.toggle('empty', !lim);
+  const hl = $('#hud-limit'); hl.textContent = txt; hl.classList.toggle('hidden', !lim || !show);
+  const gl = $('#g-lim');
+  if (gl) { if (lim && show) { const v = lim * su.f / 3.6, a = 135 + 270 * clamp(v / gMax, 0, 1); const [x0, y0] = polar(110, a), [x1, y1] = polar(130, a);
+    gl.setAttribute('x1', x0); gl.setAttribute('y1', y0); gl.setAttribute('x2', x1); gl.setAttribute('y2', y1); gl.setAttribute('opacity', .95); } else gl.setAttribute('opacity', 0); }
+}
+let wasOver = false, lastWarn = 0;
+function warnCheck() {
+  const P = PROF(), kmh = live.v * 3.6, lim = P.limit && S.limitShow ? Limits.cur : null;
+  let thr = lim ? lim + S.tolerance : null; if (S.ownLimit > 0) thr = thr == null ? S.ownLimit : Math.min(thr, S.ownLimit);
+  const over = thr != null && kmh > thr && kmh > 5, now = Date.now();
+  document.body.classList.toggle('over', over); $('#hud').classList.toggle('over', over);
+  if (over && !wasOver) { beep(); if (S.warnVoice) say(lim && kmh > lim + S.tolerance ? `Tempolimit ${$('#limit').textContent}` : `Achtung, ${fSpd(live.v)} ${U().say}`); lastWarn = now; }
+  else if (over && now - lastWarn > 12000) { beep(); lastWarn = now; }
+  wasOver = over;
+}
+
+/* ---------- Blitzer (OpenStreetMap, standardmäßig aus) ---------- */
+const Cams = {
+  list: [], last: null, busy: false, warned: {}, shown: false,
+  onFix(f) {
+    if (!S.cameras || !PROF().limit || Demo.on) { this.hide(); return; }
+    if (!this.busy && (!this.last || hav(this.last, f) > 2500)) this.load(f);
+    this.check(f);
+  },
+  async load(f) {
+    this.busy = true; this.last = { lat: f.lat, lon: f.lon };
+    try { const j = await overpass(`[out:json][timeout:10];node(around:7000,${f.lat.toFixed(5)},${f.lon.toFixed(5)})[highway=speed_camera];out;`);
+      this.list = (j.elements || []).map(e => ({ id: e.id, lat: e.lat, lon: e.lon })); } catch (e) {}
+    this.busy = false;
+  },
+  check(f) {
+    let best = null;
+    for (const c of this.list) { const d = hav(f, c); if (d > 900) { delete this.warned[c.id]; continue; }
+      const ahead = f.hdg == null || angDiff(bearing(f, c), f.hdg) < 50; if (ahead && (!best || d < best.d)) best = { c, d }; }
+    if (best && best.d < 650) {
+      const m = Math.max(10, Math.round(best.d / 10) * 10);
+      $('#alert-txt').textContent = `Blitzer · ${m} m`; $('#alert').classList.add('show'); this.shown = true;
+      if (!this.warned[best.c.id] && best.d < 500) { this.warned[best.c.id] = 1; beep('cam'); say(`Blitzer in ${Math.round(best.d / 50) * 50} Metern`); }
+    } else this.hide();
+  },
+  hide() { if (this.shown) { $('#alert').classList.remove('show'); this.shown = false; } },
+};
+
+/* ---------- Tacho-UI ---------- */
+function renderProfileBtn() { const b = $('#btn-profile'); b.querySelector('use').setAttribute('href', '#i-' + PICON[S.profile]); b.querySelector('span').textContent = PROF().name; }
+function renderUnit() { $('#g-unit').textContent = U().lbl; $('#hud-unit').textContent = U().lbl; $('#map-u').textContent = U().lbl; }
+function renderCtrl() {
+  const c = $('#ctrl'); const P = PROF();
+  if (!trip) c.innerHTML = `<button class="btn btn-acc press" id="b-start">${ico('play')}${P.verb}</button>`;
+  else if (trip.status === 'rec') c.innerHTML = `<button class="btn glass press" id="b-pause">${ico('pause')}Pause</button><button class="btn glass" id="b-stop"><span class="hold-fill"></span>${ico('stop')}Beenden</button>`;
+  else c.innerHTML = `<button class="btn btn-acc press" id="b-resume">${ico('play')}Weiter</button><button class="btn glass" id="b-stop"><span class="hold-fill"></span>${ico('stop')}Beenden</button>`;
+  $('#b-start') && ($('#b-start').onclick = startTrip);
+  $('#b-pause') && ($('#b-pause').onclick = pauseTrip);
+  $('#b-resume') && ($('#b-resume').onclick = resumeTrip);
+  const s = $('#b-stop'); if (s) holdButton(s, stopTrip, () => toast('Zum Beenden gedrückt halten'));
+  const mr = $('#map-rec'); mr.style.display = trip ? '' : 'none';
+}
+function holdButton(el, done, tap) {
+  let tm = null, t0 = 0;
+  const down = e => { e.preventDefault(); t0 = Date.now(); el.classList.add('holding'); tm = setTimeout(() => { el.classList.remove('holding'); tm = null; done(); }, 1100); };
+  const up = () => { if (!tm) return; clearTimeout(tm); tm = null; el.classList.remove('holding'); if (Date.now() - t0 < 400 && tap) tap(); };
+  el.addEventListener('pointerdown', down); ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => el.addEventListener(ev, up));
+  el.addEventListener('contextmenu', e => e.preventDefault());
+}
+const TILES = {
+  dist: { l: 'Strecke', v: (st, uk) => vu(fDist(st.dist, uk)) },
+  time: { l: 'Fahrzeit', v: st => vu(fDur(st.moving)) },
+  avg: { l: 'Schnitt', v: (st, uk) => vu(fSpdU(st.moving > 0 ? st.dist / st.moving : 0, uk === 'pace' ? 'kmh' : uk)) },
+  max: { l: 'Maximum', v: (st, uk) => vu(fSpdU(st.max, uk === 'pace' ? 'kmh' : uk)) },
+  up: { l: 'Höhenmeter', v: (st, uk) => vu(fAlt(st.up, uk)) },
+  down: { l: 'Tiefenmeter', v: (st, uk) => vu(fAlt(st.down, uk)) },
+  runs: { l: 'Abfahrten', v: st => `${nf(st.runs)}` },
+  pace: { l: 'Pace Ø', v: st => vu([fSpd(st.moving > 0 ? st.dist / st.moving : 0, 'pace'), '/km']) },
+  course: { l: 'Kurs', v: () => live.hdg != null ? `${Math.round(live.hdg)}°<small>${cardinal(live.hdg)}</small>` : '–' },
+};
+function renderTiles() {
+  const P = PROF(), st = trip ? trip.st : newStats(), uk = unitKey();
+  const lbl = k => k === 'time' && (S.profile === 'ski' || S.profile === 'lauf') ? 'Zeit in Bewegung' : TILES[k].l;
+  const html = P.tiles.map(k => `<div class="tile glass"><div class="l">${lbl(k)}</div><div class="v">${TILES[k].v(st, uk)}</div></div>`).join('');
+  const el = $('#tiles'); if (el._h !== html) { el.innerHTML = html; el._h = html; }
+  $('#g-sub').textContent = trip ? (trip.status === 'pause' ? 'Pausiert' : `● ${fDur(elapsed(trip) / 1000).join(' ')}`) : '';
+  if (trip) $('#map-rec-t').textContent = `${fDist(trip.st.dist).join(' ')} · ${fDur(elapsed(trip) / 1000).join(' ')}`;
+}
+function cycleUnit() {
+  const order = S.profile === 'lauf' ? ['pace', 'kmh', 'mph'] : S.profile === 'boot' ? ['kn', 'kmh', 'mph'] : ['kmh', 'mph', 'kn'];
+  const i = order.indexOf(unitKey()); S.units[S.profile] = order[(i + 1) % order.length]; save();
+  renderUnit(); buildGauge(true); renderTiles(); updateMeta(); renderLimit();
+}
+
+/* ---------- Ansichten ---------- */
+let curView = 'tacho';
+const VIEWS = ['tacho', 'karte', 'fahrten', 'mehr'];
+function showView(v) {
+  curView = v;
+  $$('.view').forEach(x => x.classList.toggle('active', x.id === 'v-' + v));
+  $$('.tab').forEach(t => t.classList.toggle('on', t.dataset.v === v));
+  $('#tab-ind').style.transform = `translateX(${VIEWS.indexOf(v) * 100}%)`;
+  if (v === 'karte') initMap(); if (v === 'fahrten') renderTrips(); if (v === 'mehr') renderMore();
+  setCalm(false);
+}
+let lastTouch = Date.now(), calm = false;
+function setCalm(on) { if (on === calm) return; calm = on; document.body.classList.toggle('calm', on); }
+
+/* ---------- Karte ---------- */
+let map = null, tileL, posM, accC, routeL, parkM, follow = true;
+const lightTheme = () => document.body.classList.contains('theme-weiss');
+const tileURL = () => `https://{s}.basemaps.cartocdn.com/${lightTheme() ? 'light_all' : 'dark_all'}/{z}/{x}/{y}{r}.png`;
+const ATTR = '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> © <a href="https://carto.com/attributions">CARTO</a>';
+function initMap() {
+  if (map) { setTimeout(() => map.invalidateSize(), 60); if (follow && live.fix) map.setView([live.fix.lat, live.fix.lon], map.getZoom(), { animate: false }); return; }
+  if (!window.L) { toast('Karte konnte nicht geladen werden'); return; }
+  map = L.map('map', { zoomControl: false, attributionControl: true }).setView(live.fix ? [live.fix.lat, live.fix.lon] : [48.2082, 16.3738], live.fix ? 16 : 12);
+  map.attributionControl.setPrefix(false);
+  tileL = L.tileLayer(tileURL(), { subdomains: 'abcd', maxZoom: 20, attribution: ATTR }).addTo(map);
+  routeL = L.polyline(trip ? trip.pts.map(p => [p[1], p[2]]) : [], { color: cssVar('--accent'), weight: 5, opacity: .95, lineCap: 'round', lineJoin: 'round' }).addTo(map);
+  accC = L.circle([0, 0], { radius: 1, stroke: false, fillColor: cssVar('--accent'), fillOpacity: .14, interactive: false });
+  posM = L.marker([0, 0], { icon: L.divIcon({ className: '', html: '<div class="pos nohead"><b></b><i></i></div>', iconSize: [30, 30], iconAnchor: [15, 15] }), interactive: false, keyboard: false });
+  map.on('dragstart', () => setFollow(false));
+  updateParkMarker(); if (live.fix) mapOnFix(live.fix);
+  setTimeout(() => map.invalidateSize(), 60);
+}
+function setFollow(on) { follow = on; $('#map-follow').classList.toggle('on', on); if (on && map && live.fix) map.setView([live.fix.lat, live.fix.lon], Math.max(map.getZoom(), 15)); }
+function mapOnFix(f) {
+  if (!map) return; const ll = [f.lat, f.lon];
+  if (!map.hasLayer(posM)) { posM.addTo(map); accC.addTo(map); }
+  posM.setLatLng(ll); accC.setLatLng(ll).setRadius(Math.min(f.acc, 300));
+  const el = posM.getElement(); if (el) { const p = el.querySelector('.pos'); const h = live.hdg; p.classList.toggle('nohead', h == null || live.v < .5); if (h != null) p.querySelector('b').style.transform = `rotate(${h}deg)`; }
+  if (follow && curView === 'karte') map.panTo(ll, { animate: true, duration: .8 });
+}
+function updateParkMarker() {
+  if (!map) return; if (parkM) { parkM.remove(); parkM = null; }
+  if (S.parking) parkM = L.marker([S.parking.lat, S.parking.lon], { icon: L.divIcon({ className: '', html: '<div class="pin">P</div>', iconSize: [30, 30], iconAnchor: [15, 15] }) }).addTo(map).on('click', openParking);
+}
+function restyleMap() {
+  if (map) { tileL.setUrl(tileURL()); routeL.setStyle({ color: cssVar('--accent') }); accC.setStyle({ fillColor: cssVar('--accent') }); }
+}
+
+/* ---------- Sheets ---------- */
+const sheets = [];
+function openSheet(title, body, o = {}) {
+  const w = document.createElement('div'); w.className = 'sheet-wrap'; w.style.zIndex = 100 + sheets.length * 2;
+  w.innerHTML = `<div class="sheet-bd"></div><div class="sheet" role="dialog" aria-label="${esc(title)}"><div class="grab"></div><div class="sh-head"><h2>${esc(title)}</h2>${o.head || ''}<button class="round glass press sh-x" aria-label="Schließen">${ico('x')}</button></div><div class="sh-body"></div></div>`;
+  const sh = { w, el: w.querySelector('.sheet'), body: w.querySelector('.sh-body'), onClose: o.onClose };
+  sh.close = () => closeSheet(sh);
+  if (typeof body === 'string') sh.body.innerHTML = body;
+  document.body.append(w); sheets.push(sh);
+  requestAnimationFrame(() => requestAnimationFrame(() => w.classList.add('open')));
+  w.querySelector('.sheet-bd').onclick = sh.close; w.querySelector('.sh-x').onclick = sh.close;
+  const grab = w.querySelector('.grab'), head = w.querySelector('.sh-head'); let y0 = null, dy = 0;
+  const dn = e => { if (e.target.closest('button,input')) return; y0 = e.clientY; dy = 0; sh.el.style.transition = 'none'; e.currentTarget.setPointerCapture(e.pointerId); };
+  const mv = e => { if (y0 == null) return; dy = Math.max(0, e.clientY - y0); sh.el.style.transform = `translateY(${dy}px)`; };
+  const up = () => { if (y0 == null) return; y0 = null; sh.el.style.transition = ''; sh.el.style.transform = ''; if (dy > 110) sh.close(); };
+  [grab, head].forEach(el => { el.addEventListener('pointerdown', dn); el.addEventListener('pointermove', mv); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up); });
+  return sh;
+}
+function closeSheet(sh) { if (sh.closed) return; sh.closed = true; sh.w.classList.remove('open'); const i = sheets.indexOf(sh); if (i >= 0) sheets.splice(i, 1); sh.onClose && sh.onClose(); setTimeout(() => sh.w.remove(), 450); }
+
+/* ---------- Profilwahl ---------- */
+function openProfiles() {
+  if (trip) { toast('Während der Aufzeichnung nicht möglich'); return; }
+  const sh = openSheet('Profil', `<div class="list glass">${Object.entries(PROFILES).map(([k, p]) => `<button class="row" data-p="${k}"><span class="ic">${ico(PICON[k])}</span><span class="tx"><div class="t1">${p.name}</div><div class="t2">${p.desc}</div></span>${k === S.profile ? `<span class="rv" style="color:var(--accent)">✓</span>` : ''}</button>`).join('')}</div>
+  <p class="note">Jedes Profil hat eigene Einheit, Skala, Datenfelder und Messfilter. Tippe auf die Einheit unter der Zahl, um sie zu wechseln.</p>`);
+  $$('[data-p]', sh.body).forEach(b => b.onclick = () => { S.profile = b.dataset.p; save(); applyProfile(); sh.close(); });
+}
+function applyProfile() { renderProfileBtn(); renderUnit(); buildGauge(true); renderCtrl(); renderTiles(); renderLimit(); updateMeta(); warnCheck(); if (!PROF().limit) Cams.hide(); }
+
+/* ---------- Fahrten ---------- */
+const startOfWeek = (d = new Date()) => { const x = new Date(d); x.setHours(0, 0, 0, 0); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; };
+async function renderTrips() {
+  const list = await allTrips(), el = $('#trips');
+  const w0 = startOfWeek().getTime(), days = Array(7).fill(0), uk = 'kmh';
+  let wDist = 0, wN = 0, wTime = 0;
+  for (const t of list) if (t.start >= w0) { wDist += t.dist; wN++; wTime += t.moving; days[Math.floor((t.start - w0) / 864e5)] += t.dist; }
+  const mx = Math.max(...days, 1), today = (new Date().getDay() + 6) % 7;
+  let html = `<div class="card glass week"><div class="k">Diese Woche</div><div class="big num">${vu(fDist(wDist, uk))}</div>
+   <div class="bars">${days.map((d, i) => `<div class="bar ${d ? 'has' : ''} ${i === today ? 'today' : ''}"><i style="height:${Math.max(4, d / mx * 52)}px"></i><span>${'MDMDFSS'[i]}</span></div>`).join('')}</div>
+   <div class="note" style="margin:10px 0 0">${wN} ${wN === 1 ? 'Aufzeichnung' : 'Aufzeichnungen'} · ${fDurLong(wTime)} in Bewegung</div></div>`;
+  html += `<div class="sec"><span>Alle Aufzeichnungen</span><button id="b-rec">${ico('trophy', 'width:15px;height:15px;vertical-align:-3px')} Rekorde</button></div>`;
+  if (!list.length) html += `<div class="card glass empty">${ico('trips')}<div>Noch keine Aufzeichnungen.<br>Starte im Tacho deine erste Fahrt.</div></div>`;
+  else html += `<div class="list glass">${list.map(t => { const tu = S.units[t.profile] || 'kmh';
+    return `<button class="row" data-t="${t.id}"><span class="ic">${ico(PICON[t.profile] || 'auto')}</span><span class="tx"><div class="t1">${esc(t.name)}</div><div class="t2">${fDate(t.start)}, ${fTime(t.start)} · ${fDist(t.dist, tu).join(' ')} · ${fDurLong(t.moving)} · max ${fSpdU(t.max, tu === 'pace' ? 'kmh' : tu).join(' ')}</div></span><span class="rv">${ico('chev')}</span></button>`; }).join('')}</div>`;
+  el.innerHTML = html;
+  $('#b-rec').onclick = openRecords;
+  $$('[data-t]', el).forEach(b => b.onclick = () => openTrip(b.dataset.t));
+}
+async function openRecords() {
+  const list = await allTrips(); const by = {}; let total = 0, longest = null, longestT = null;
+  for (const t of list) { total += t.dist; if (!by[t.profile] || t.max > by[t.profile].max) by[t.profile] = t;
+    if (!longest || t.dist > longest.dist) longest = t; if (!longestT || t.moving > longestT.moving) longestT = t; }
+  const weeks = {}; list.forEach(t => { const k = startOfWeek(new Date(t.start)).getTime(); weeks[k] = (weeks[k] || 0) + t.dist; });
+  const bestW = Object.entries(weeks).sort((a, b) => b[1] - a[1])[0];
+  const daySet = new Set(list.map(t => new Date(t.start).toDateString())); let streak = 0; const d = new Date();
+  if (!daySet.has(d.toDateString())) d.setDate(d.getDate() - 1);
+  while (daySet.has(d.toDateString())) { streak++; d.setDate(d.getDate() - 1); }
+  const row = (icn, t1, t2, v) => `<div class="row"><span class="ic">${ico(icn)}</span><span class="tx"><div class="t1">${t1}</div><div class="t2">${t2}</div></span><span class="rv" style="color:var(--ink)">${v}</span></div>`;
+  let h = `<div class="list glass">${Object.keys(PROFILES).filter(k => by[k]).map(k => { const t = by[k], u = S.units[k] === 'pace' ? 'kmh' : (S.units[k] || 'kmh');
+    return row(PICON[k], `Höchsttempo ${PROFILES[k].name}`, `${esc(t.name)} · ${fDate(t.start)}`, fSpdU(t.max, u).join(' ')); }).join('') || '<div class="empty">Noch keine Rekorde.</div>'}</div>`;
+  if (list.length) h += `<div class="sec"><span>Bestwerte</span></div><div class="list glass">
+    ${row('trips', 'Längste Strecke', `${esc(longest.name)}`, fDist(longest.dist, 'kmh').join(' '))}
+    ${row('timer', 'Längste Zeit in Bewegung', `${esc(longestT.name)}`, fDurLong(longestT.moving))}
+    ${row('spark', 'Beste Woche', `ab ${fDate(+bestW[0])}`, fDist(bestW[1], 'kmh').join(' '))}
+    ${row('trophy', 'Serie', 'Tage in Folge mit Aufzeichnung', `${streak} ${streak === 1 ? 'Tag' : 'Tage'}`)}
+    ${row('map', 'Gesamt', `${list.length} Aufzeichnungen`, fDist(total, 'kmh').join(' '))}</div>`;
+  openSheet('Rekorde', h);
+}
+
+/* ---------- Fahrtdetail ---------- */
+async function openTrip(id) {
+  const list = await allTrips(), t = list.find(x => x.id === id); if (!t) return;
+  let pts = []; try { pts = ((await DB.get('tracks', id)) || {}).pts || []; } catch (e) {}
+  const uk = S.units[t.profile] || 'kmh', su = uk === 'pace' ? 'kmh' : uk, P = PROF(t.profile);
+  const st = (l, v) => `<div class="st glass"><div class="l">${l}</div><div class="v">${v}</div></div>`;
+  let stats = st('Strecke', vu(fDist(t.dist, uk))) + st(t.profile === 'ski' || t.profile === 'lauf' ? 'In Bewegung' : 'Fahrzeit', vu(fDur(t.moving))) + st('Gesamtzeit', vu(fDur(t.dur)))
+    + st('Maximum', vu(fSpdU(t.max, su))) + (uk === 'pace' ? st('Pace Ø', vu([fSpd(t.avg, 'pace'), '/km'])) : st('Schnitt', vu(fSpdU(t.avg, su)))) + st('Standzeit', vu(fDur(Math.max(0, t.dur - t.moving))))
+    + st('Höhenmeter', vu(fAlt(t.up, uk))) + st('Tiefenmeter', vu(fAlt(t.down, uk)));
+  if (t.profile === 'ski') stats += st('Abfahrten', nf(t.runs));
+  else if (P.fuel) { const c = t.dist / 1000 * S.fuelUse / 100 * S.fuelPrice; stats += st('Spritkosten', vu(['≈ ' + nf(c, 2), '€'])); }
+  else stats += st('Start', fTime(t.start));
+  let runs = '';
+  if (t.profile === 'ski' && t.runList && t.runList.length) runs = `<div class="sec"><span>Abfahrten</span></div><div class="list glass">${t.runList.map((r, i) => `<div class="row"><span class="ic" style="font-size:15px;color:var(--accent)">${i + 1}</span><span class="tx"><div class="t1">${nf(r.top - r.low)} Tiefenmeter</div><div class="t2">${nf(r.top)} m → ${nf(r.low)} m</div></span><span class="rv" style="color:var(--ink)">${fSpdU(r.max, su).join(' ')}</span></div>`).join('')}</div>`;
+  const sh = openSheet(t.name, `<div class="note" style="margin:-8px 4px 12px">${fDate(t.start)} · ${fTime(t.start)}–${fTime(t.end)} · ${P.name}</div>
+   <div class="dmap" id="dmap"></div><div class="stats">${stats}</div>
+   <div class="chart glass"><div class="read"><span id="c-l">Tempo und Höhe</span><b id="c-r"></b></div><canvas id="cv"></canvas></div>
+   <div class="btnrow"><button class="btn btn-acc press" id="d-play">${ico('play')}Abspielen</button><button class="btn glass press" id="d-gpx">${ico('share')}GPX</button></div>
+   ${runs}
+   <div class="btnrow"><button class="btn glass press gl" id="d-ren">${ico('edit')}Umbenennen</button><button class="btn glass press dng" id="d-del">${ico('trash')}Löschen</button></div>`,
+    { onClose: () => { play.stop(); if (dm) dm.remove(); } });
+  let dm = null, mk = null, line = null, prog = null;
+  const ll = pts.map(p => [p[1], p[2]]);
+  setTimeout(() => {
+    if (!window.L || !$('#dmap')) return;
+    dm = L.map($('#dmap'), { zoomControl: false, attributionControl: true }); dm.attributionControl.setPrefix(false);
+    L.tileLayer(tileURL(), { subdomains: 'abcd', maxZoom: 20, attribution: ATTR }).addTo(dm);
+    if (ll.length) {
+      line = L.polyline(ll, { color: cssVar('--accent'), weight: 4, opacity: .55 }).addTo(dm);
+      prog = L.polyline([], { color: cssVar('--accent'), weight: 5, opacity: 1 }).addTo(dm);
+      L.marker(ll[0], { icon: L.divIcon({ className: '', html: '<div class="pin s"></div>', iconSize: [16, 16], iconAnchor: [8, 8] }) }).addTo(dm);
+      L.marker(ll[ll.length - 1], { icon: L.divIcon({ className: '', html: '<div class="pin e"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }) }).addTo(dm);
+      mk = L.marker(ll[0], { icon: L.divIcon({ className: '', html: '<div class="pos nohead"><b></b><i></i></div>', iconSize: [30, 30], iconAnchor: [15, 15] }) });
+      dm.fitBounds(line.getBounds(), { padding: [24, 24] });
+    } else dm.setView(t.a, 13);
+  }, 80);
+  // Diagramm
+  const cv = $('#cv', sh.body), ctx = cv.getContext('2d');
+  const step = Math.max(1, Math.floor(pts.length / 700)), dpts = pts.filter((_, i) => i % step === 0);
+  const vMax = Math.max(1, ...dpts.map(p => p[4])) * 1.1, alts = dpts.map(p => p[3]).filter(a => a != null);
+  let aMin = alts.length ? Math.min(...alts) : 0, aMax = alts.length ? Math.max(...alts) : 1;
+  if (aMax - aMin < 60) { const m = (aMax + aMin) / 2; aMin = m - 30; aMax = m + 30; }
+  for (let i = 1; i < dpts.length - 1; i++) if (dpts[i][3] != null && dpts[i - 1][3] != null && dpts[i + 1][3] != null) dpts[i] = [...dpts[i]], dpts[i][3] = (dpts[i - 1][3] + dpts[i][3] * 2 + dpts[i + 1][3]) / 4;
+  const t0 = pts.length ? pts[0][0] : 0, tN = pts.length ? pts[pts.length - 1][0] : 1;
+  function draw(ci) {
+    const W = cv.clientWidth, H = cv.clientHeight, dpr = devicePixelRatio || 1; cv.width = W * dpr; cv.height = H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H); if (dpts.length < 2) return;
+    const X = p => (p[0] - t0) / (tN - t0 || 1) * W, Ya = a => H - 6 - (a - aMin) / (aMax - aMin || 1) * (H * .55), Yv = v => H - 4 - v / vMax * (H - 12);
+    if (alts.length > 1) { ctx.beginPath(); ctx.moveTo(0, H); dpts.forEach(p => p[3] != null && ctx.lineTo(X(p), Ya(p[3]))); ctx.lineTo(W, H); ctx.closePath(); ctx.fillStyle = cssVar('--track'); ctx.fill(); }
+    const acc = cssVar('--accent'), g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, acc + '55'); g.addColorStop(1, acc + '00');
+    ctx.beginPath(); dpts.forEach((p, i) => i ? ctx.lineTo(X(p), Yv(p[4])) : ctx.moveTo(X(p), Yv(p[4]))); ctx.lineWidth = 1.8; ctx.strokeStyle = acc; ctx.lineJoin = 'round'; ctx.stroke();
+    ctx.lineTo(W, H); ctx.lineTo(0, H); ctx.closePath(); ctx.fillStyle = g; ctx.fill();
+    if (ci != null && pts[ci]) { const x = X(pts[ci]); ctx.strokeStyle = cssVar('--ink'); ctx.globalAlpha = .6; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); ctx.globalAlpha = 1;
+      ctx.fillStyle = acc; ctx.beginPath(); ctx.arc(x, Yv(pts[ci][4]), 4, 0, 7); ctx.fill(); }
+  }
+  function cursor(i) {
+    i = clamp(i, 0, pts.length - 1); const p = pts[i]; if (!p) return; draw(i);
+    $('#c-l', sh.body).textContent = `${fTime(p[0])}${p[3] != null ? ' · ' + fAlt(p[3], uk).join(' ') : ''}`;
+    $('#c-r', sh.body).textContent = fSpdU(p[4], su).join(' ');
+    if (dm && mk) { if (!dm.hasLayer(mk)) mk.addTo(dm); mk.setLatLng(ll[i]); }
+  }
+  requestAnimationFrame(() => draw(null));
+  const idxAt = x => { const tt = t0 + clamp(x / cv.clientWidth, 0, 1) * (tN - t0); let lo = 0, hi = pts.length - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (pts[m][0] < tt) lo = m + 1; else hi = m; } return lo; };
+  cv.addEventListener('pointerdown', e => { cv.setPointerCapture(e.pointerId); play.stop(); cursor(idxAt(e.offsetX)); });
+  cv.addEventListener('pointermove', e => { if (e.buttons || e.pointerType === 'touch') cursor(idxAt(e.offsetX)); });
+  // Wiedergabe
+  const play = { raf: 0, on: false,
+    start() { if (!pts.length) return; this.on = true; const dur = clamp((tN - t0) / 1000 / 60, 12, 40) * 1000, s0 = performance.now();
+      $('#d-play', sh.body).innerHTML = ico('pause') + 'Pause'; if (prog) prog.setLatLngs([]);
+      const f = now => { if (!this.on) return; const k = Math.min(1, (now - s0) / dur), tt = t0 + k * (tN - t0); let i = idxAt((tt - t0) / (tN - t0 || 1) * cv.clientWidth);
+        cursor(i); if (prog) prog.setLatLngs(ll.slice(0, i + 1)); if (dm && k > 0 && ll[i]) dm.panInside(ll[i], { padding: [40, 40], animate: false });
+        if (k < 1) this.raf = requestAnimationFrame(f); else this.stop(); };
+      this.raf = requestAnimationFrame(f); },
+    stop() { this.on = false; cancelAnimationFrame(this.raf); const b = $('#d-play', sh.body); if (b) b.innerHTML = ico('play') + 'Abspielen'; } };
+  $('#d-play', sh.body).onclick = () => play.on ? play.stop() : play.start();
+  $('#d-gpx', sh.body).onclick = () => shareFile(`${t.name.replace(/[^\p{L}\p{N} _.-]+/gu, '').trim() || 'Fahrt'}.gpx`, gpx(t, pts), 'application/gpx+xml');
+  $('#d-ren', sh.body).onclick = () => {
+    const r = openSheet('Umbenennen', `<input class="txtin" id="rn" maxlength="60" value="${esc(t.name)}"><div class="btnrow"><button class="btn btn-acc press" id="rn-ok">Sichern</button></div>`);
+    const inp = $('#rn', r.body); setTimeout(() => inp.focus(), 350);
+    $('#rn-ok', r.body).onclick = async () => { const v = inp.value.trim(); if (!v) return; t.name = v; t.auto = false; await DB.put('trips', t); tripsCache = null; r.close(); $('h2', sh.el).textContent = v; renderTrips(); };
+  };
+  let delArm = false;
+  $('#d-del', sh.body).onclick = async e => { const b = e.currentTarget; if (!delArm) { delArm = true; b.innerHTML = ico('trash') + 'Wirklich löschen?'; setTimeout(() => { delArm = false; if (b.isConnected) b.innerHTML = ico('trash') + 'Löschen'; }, 3500); return; }
+    await DB.del('trips', id); await DB.del('tracks', id); tripsCache = null; sh.close(); renderTrips(); toast('Gelöscht'); };
+}
+function gpx(t, pts) {
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Tempo" xmlns="http://www.topografix.com/GPX/1/1">\n<metadata><name>${esc(t.name)}</name><time>${new Date(t.start).toISOString()}</time></metadata>\n<trk><name>${esc(t.name)}</name><type>${t.profile}</type><trkseg>\n`
+    + pts.map(p => `<trkpt lat="${p[1]}" lon="${p[2]}">${p[3] != null ? `<ele>${p[3]}</ele>` : ''}<time>${new Date(p[0]).toISOString()}</time></trkpt>`).join('\n') + `\n</trkseg></trk>\n</gpx>\n`;
+}
+async function shareFile(name, text, mime) {
+  const file = new File([text], name, { type: mime });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: name }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+  const url = URL.createObjectURL(file), a = document.createElement('a'); a.href = url; a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+/* ---------- Mehr ---------- */
+function renderMore() {
+  const wx = wxCache ? `${nf(Math.round(wxCache.current.temperature_2m))}° · ${WX(wxCache.current.weather_code)[0]}` : 'Aktuell und Vorschau';
+  const pk = S.parking ? (live.fix ? `${fDistShort(hav(live.fix, S.parking))} entfernt` : 'Gespeichert') : 'Standort merken';
+  const zr = S.zeroResults[0];
+  $('#more').innerHTML = `<div class="tgrid">
+   <button class="tool glass press" data-tool="compass">${ico('compass')}<div><div class="tn">Kompass</div><div class="ts">${live.hdg != null ? cardinal(live.hdg) + ' ' + Math.round(live.hdg) + '°' : 'Richtung und Position'}</div></div></button>
+   <button class="tool glass press" data-tool="g">${ico('g')}<div><div class="tn">G-Kräfte</div><div class="ts">Beschleunigen, Bremsen</div></div></button>
+   <button class="tool glass press" data-tool="zero">${ico('timer')}<div><div class="tn">Sprintmessung</div><div class="ts">${zr ? `Bestzeit ${nf(zr.s, 2)} s` : '0–100 und mehr'}</div></div></button>
+   <button class="tool glass press" data-tool="park">${ico('park')}<div><div class="tn">Parkplatz</div><div class="ts">${pk}</div></div></button>
+   <button class="tool glass press wide" data-tool="wx">${ico('wx')}<div><div class="tn">Wetter</div><div class="ts">${wx}</div></div></button>
+   <button class="tool glass press" data-tool="hud">${ico('hud')}<div><div class="tn">HUD</div><div class="ts">Spiegelt in die Scheibe</div></div></button>
+   <button class="tool glass press" data-tool="pocket">${ico('pocket')}<div><div class="tn">Taschenmodus</div><div class="ts">Schwarz, gesperrt</div></div></button>
+  </div>
+  <div class="sec"><span>Einstellungen</span></div>
+  <div class="list glass">
+   ${setRow('design', 'palette', 'Design', THEMES.find(x => x[0] === S.theme)[1] + 'titan · ' + (S.style === 'digital' ? 'Digital' : 'Zeiger'))}
+   ${setRow('units', 'units', 'Einheiten und Skala', `${PROF().name}: ${U().lbl}`)}
+   ${setRow('warn', 'bell', 'Warnungen und Ansagen', S.limitShow ? `Toleranz +${S.tolerance} km/h` : 'Tempolimit aus')}
+   ${setRow('fuel', 'fuel', 'Spritkosten', `${nf(S.fuelUse, 1)} l/100 km · ${nf(S.fuelPrice, 2)} €/l`)}
+   ${setRow('data', 'db', 'Daten und Sicherung', 'Export, Import, Löschen')}
+   ${setRow('about', 'info', 'Über Tempo', 'Hinweise, Datenquellen, Demo')}
+  </div>`;
+  $$('[data-tool]').forEach(b => b.onclick = () => ({ compass: openCompass, g: openG, zero: openZero, park: openParking, wx: openWeather, hud: enterHud, pocket: enterPocket })[b.dataset.tool]());
+  $$('[data-set]').forEach(b => b.onclick = () => openSettings(b.dataset.set));
+}
+const setRow = (k, icn, t1, t2) => `<button class="row" data-set="${k}"><span class="ic">${ico(icn)}</span><span class="tx"><div class="t1">${t1}</div><div class="t2">${esc(t2)}</div></span><span class="rv">${ico('chev')}</span></button>`;
+const fDistShort = m => m < 1000 ? `${Math.round(m / 5) * 5} m` : `${nf(m / 1000, m < 10000 ? 1 : 0)} km`;
+
+/* ---------- Einstellungen ---------- */
+const seg = (key, opts, cur) => `<div class="seg" data-seg="${key}">${opts.map(([v, l]) => `<button data-v="${v}" class="${String(v) === String(cur) ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+const swRow = (key, t1, t2) => `<label class="row"><span class="tx"><div class="t1">${t1}</div>${t2 ? `<div class="t2">${t2}</div>` : ''}</span><span class="sw"><input type="checkbox" data-sw="${key}" ${S[key] ? 'checked' : ''}><i></i></span></label>`;
+const stepRow = (key, t1, val) => `<div class="row"><span class="tx"><div class="t1">${t1}</div></span><span class="stepper"><button data-st="${key}" data-d="-1" aria-label="weniger">−</button><span class="num">${val}</span><button data-st="${key}" data-d="1" aria-label="mehr">+</button></span></div>`;
+const STEPS = { tolerance: [0, 20, 1], ownLimit: [0, 250, 5], fuelUse: [2, 30, .1], fuelPrice: [.5, 4, .01] };
+const SETTERS = {
+  unit: v => { S.units[S.profile] = v; }, scale: v => { S.scale[S.profile] = v === 'auto' ? null : +v; },
+};
+function openSettings(which) {
+  const sh = openSheet({ design: 'Design', units: 'Einheiten und Skala', warn: 'Warnungen und Ansagen', fuel: 'Spritkosten', data: 'Daten und Sicherung', about: 'Über Tempo' }[which], '', { onClose: () => curView === 'mehr' && renderMore() });
+  const render = () => { sh.body.innerHTML = SETTINGS[which](); bind(); };
+  const bind = () => {
+    $$('[data-seg]', sh.body).forEach(sg => $$('button', sg).forEach(b => b.onclick = () => {
+      const k = sg.dataset.seg, v = isNaN(+b.dataset.v) || b.dataset.v === '' ? b.dataset.v : +b.dataset.v;
+      SETTERS[k] ? SETTERS[k](v) : (S[k] = v); save(); applyAll(); render(); }));
+    $$('[data-sw]', sh.body).forEach(i => i.onchange = () => { const k = i.dataset.sw;
+      if (k === 'cameras' && i.checked) { i.checked = false; confirmCams(() => { S.cameras = true; save(); render(); }); return; }
+      S[k] = i.checked; save(); applyAll(); render(); });
+    $$('[data-st]', sh.body).forEach(b => b.onclick = () => { const k = b.dataset.st, [mn, mx, s] = STEPS[k]; S[k] = Math.round(clamp(S[k] + s * +b.dataset.d, mn, mx) * 100) / 100; save(); applyAll(); render(); });
+    $$('[data-th]', sh.body).forEach(b => b.onclick = () => { S.theme = b.dataset.th; save(); applyAll(); render(); });
+    $$('[data-act]', sh.body).forEach(b => b.onclick = e => ACTIONS[b.dataset.act](e, render, sh));
+  };
+  render();
+}
+const SETTINGS = {
+  design: () => `<div class="themes">${THEMES.map(([k, n, c, a]) => `<button class="th ${S.theme === k ? 'on' : ''}" data-th="${k}"><i style="background:linear-gradient(145deg,${c},#000 140%);--dot:${a}"></i>${n}</button>`).join('')}</div>
+   <div class="field-l">Anzeige</div>${seg('style', [['zeiger', 'Zeiger'], ['digital', 'Digital']], S.style)}
+   <div class="field-l">Bedienseite im Querformat</div>${seg('hand', [['rechts', 'Rechts'], ['links', 'Links']], S.hand)}
+   <div class="field-l">Bildschirm anlassen</div>${seg('keepAwake', [['immer', 'Immer'], ['fahrt', 'Bei Aufzeichnung'], ['nie', 'Nie']], S.keepAwake)}
+   <div class="list glass" style="margin-top:14px">${swRow('autoNight', 'Weißtitan nachts dunkel', 'Ab Sonnenuntergang Schwarztitan')}</div>
+   <p class="note">Wischen über den Tacho wechselt ebenfalls zwischen Zeiger und Digital.</p>`,
+  units: () => { const p = S.profile, opts = p === 'lauf' ? [['pace', 'min/km'], ['kmh', 'km/h'], ['mph', 'mph']] : [['kmh', 'km/h'], ['mph', 'mph'], ['kn', 'kn']];
+    const su = spdUnit(), base = Math.round(PROF().max * su.f / 3.6), sc = [['auto', 'Auto']].concat([.5, 1, 1.5, 2].map(k => { const v = stepFor(base * k)[0], m = Math.ceil(base * k / v) * v; return [m, nf(m)]; }));
+    const uniq = sc.filter((x, i) => sc.findIndex(y => y[0] === x[0]) === i);
+    return `<p class="note" style="margin:0 6px 4px">Gilt für das Profil <b>${PROF().name}</b>.</p><div class="field-l">Tempo</div>${seg('unit', opts, unitKey())}
+   <div class="field-l">Skalenende (${su.lbl})</div>${seg('scale', uniq, S.scale[p] || 'auto')}
+   <p class="note">Strecke wird passend in km, Meilen oder Seemeilen angezeigt. Bei mph ist die Höhe in Fuß.</p>`; },
+  warn: () => `<div class="list glass">${swRow('limitShow', 'Tempolimit anzeigen', 'Nur Auto und Motorrad')}
+   ${stepRow('tolerance', 'Warnen ab Limit +', `${S.tolerance} km/h`)}
+   ${stepRow('ownLimit', 'Eigene Grenze', S.ownLimit ? `${S.ownLimit} km/h` : 'Aus')}</div>
+   <div class="list glass" style="margin-top:12px">${swRow('warnSound', 'Warnton')}${swRow('warnVoice', 'Gesprochene Warnung')}${swRow('voice', 'Sprachansagen', 'Z. B. nach jeder Skiabfahrt')}</div>
+   <div class="list glass" style="margin-top:12px">${swRow('cameras', 'Blitzer-Hinweise', 'Feste Blitzer aus OpenStreetMap')}</div>
+   <p class="note">Tempolimits stammen aus OpenStreetMap und können fehlen oder veraltet sein. Es gelten immer die Verkehrszeichen.</p>
+   <button class="btn glass press" style="width:100%;margin-top:12px;height:46px" data-act="testSound">${ico('bell')}Ton und Ansage testen</button>`,
+  fuel: () => `<div class="list glass">${stepRow('fuelUse', 'Verbrauch', `${nf(S.fuelUse, 1)} l/100 km`)}${stepRow('fuelPrice', 'Preis', `${nf(S.fuelPrice, 2)} €/l`)}</div>
+   <p class="note">Bei Auto und Motorrad zeigt jede Fahrt die ungefähren Spritkosten. Bei Elektroautos trage kWh/100 km und den Strompreis ein.</p>
+   <div class="list glass" style="margin-top:12px">${swRow('autoPark', 'Parkplatz automatisch merken', 'Am Ende jeder Autofahrt')}</div>`,
+  data: () => `<div class="list glass">
+   <button class="row" data-act="export"><span class="ic">${ico('share')}</span><span class="tx"><div class="t1">Sicherung exportieren</div><div class="t2">Alle Aufzeichnungen und Einstellungen als Datei</div></span></button>
+   <label class="row"><span class="ic">${ico('db')}</span><span class="tx"><div class="t1">Sicherung importieren</div><div class="t2">Datei aus einer früheren Sicherung wählen</div></span><input type="file" accept=".json,application/json" data-act-file style="display:none"></label>
+   <button class="row" data-act="wipe"><span class="ic" style="color:var(--danger)">${ico('trash')}</span><span class="tx"><div class="t1" style="color:var(--danger)">Alle Aufzeichnungen löschen</div></span></button></div>
+   <p class="note">Alles bleibt auf diesem Gerät. Es gibt kein Konto und keine Cloud. Wenn du Safari-Websitedaten löschst, sind auch die Aufzeichnungen weg, daher ab und zu sichern.</p>`,
+  about: () => `<div class="card glass" style="display:flex;gap:14px;align-items:center"><img src="icon-192.png" alt="" style="width:58px;height:58px;border-radius:14px"><div><div style="font-size:18px;font-weight:600">Tempo</div><div class="note" style="margin:2px 0 0">GPS-Tachometer · kostenlos, ohne Werbung</div></div></div>
+   <div class="sec"><span>So misst Tempo</span></div><div class="card glass note" style="margin:0">Das Tempo kommt direkt vom GPS des iPhones. Ausreißer und schwache Signale werden herausgefiltert, das Höchsttempo zählt erst nach drei stimmigen Messungen. Bei freiem Himmel ist das sehr genau, in Tälern, Wäldern und zwischen Häusern schwankt es mehr.</div>
+   <div class="sec"><span>Wichtig</span></div><div class="card glass note" style="margin:0">Als Web-App misst Tempo nur, solange der Bildschirm an ist. Für die Jackentasche gibt es den Taschenmodus. Bitte bediene das Handy nicht während der Fahrt.</div>
+   <div class="sec"><span>Datenquellen</span></div><div class="card glass note" style="margin:0">Karten © OpenStreetMap-Mitwirkende, © CARTO. Tempolimits und Blitzer: OpenStreetMap über Overpass. Orte: Nominatim. Wetter: Open-Meteo.</div>
+   <div class="btnrow"><button class="btn glass press gl" data-act="demo">${ico('play')}${Demo.on ? 'Demo beenden' : 'Demofahrt'}</button><button class="btn glass press gl" data-act="welcome">${ico('info')}Einführung</button></div>`,
+};
+const ACTIONS = {
+  testSound: () => { unlockAudio(); setTimeout(() => { beep(); say('Tempolimit 50'); }, 120); },
+  export: async () => { const trips = await allTrips(); const out = []; for (const t of trips) { const tr = await DB.get('tracks', t.id); out.push({ ...t, pts: tr ? tr.pts : [] }); }
+    await shareFile(`Tempo-Sicherung-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({ app: 'Tempo', v: 1, exported: new Date().toISOString(), settings: S, trips: out }), 'application/json'); },
+  wipe: async (e, render) => { const b = e.currentTarget; if (!b._arm) { b._arm = true; b.querySelector('.t1').textContent = 'Wirklich alles löschen? Nochmals tippen'; return; }
+    await DB.clear('trips'); await DB.clear('tracks'); tripsCache = null; toast('Alle Aufzeichnungen gelöscht'); render(); },
+  demo: (e, render, sh) => { Demo.on ? Demo.stop() : Demo.start(); sh.close(); showView('tacho'); },
+  welcome: (e, r, sh) => { sh.close(); welcome(); },
+};
+document.addEventListener('change', async e => {
+  if (!e.target.matches('[data-act-file]')) return; const f = e.target.files[0]; if (!f) return;
+  try { const j = JSON.parse(await f.text()); if (j.app !== 'Tempo' || !Array.isArray(j.trips)) throw 0; let n = 0;
+    for (const t of j.trips) { const { pts, ...sum } = t; if (!sum.id) continue; await DB.put('trips', sum); await DB.put('tracks', { id: sum.id, pts: pts || [] }); n++; }
+    tripsCache = null; toast(`${n} Aufzeichnungen importiert`); } catch (err) { toast('Diese Datei ist keine Tempo-Sicherung'); }
+  e.target.value = '';
+});
+function confirmCams(ok) {
+  const sh = openSheet('Blitzer-Hinweise', `<div class="note warnbox">In Deutschland und der Schweiz sind Blitzerwarner während der Fahrt verboten. In Österreich und anderen Ländern ist die Rechtslage unterschiedlich. Du bist selbst verantwortlich, die Funktion nur dort zu nutzen, wo sie erlaubt ist.</div>
+   <p class="note">Angezeigt werden nur fest installierte Blitzer, die in OpenStreetMap eingetragen sind. Die Liste ist unvollständig.</p>
+   <div class="btnrow"><button class="btn glass press gl" id="cc-no">Abbrechen</button><button class="btn btn-acc press" id="cc-ok">Einschalten</button></div>`);
+  $('#cc-no', sh.body).onclick = sh.close; $('#cc-ok', sh.body).onclick = () => { sh.close(); ok(); };
+}
+
+/* ---------- Design anwenden ---------- */
+let curTheme = '';
+function applyTheme() {
+  let th = S.theme; if (th === 'weiss' && S.autoNight && isNight()) th = 'schwarz';
+  if (th !== curTheme) { [...document.body.classList].filter(c => c.startsWith('theme-')).forEach(c => document.body.classList.remove(c)); document.body.classList.add('theme-' + th); curTheme = th;
+    $('meta[name=theme-color]').setAttribute('content', cssVar('--ti-c')); restyleMap(); }
+  document.body.classList.toggle('hand-left', S.hand === 'links');
+}
+function applyAll() { applyTheme(); renderUnit(); buildGauge(true); renderTiles(); renderLimit(); updateMeta(); warnCheck(); wake(); if (!S.cameras) Cams.hide(); }
+
+/* ---------- Sensoren: Kompass, Neigung, G-Kräfte ---------- */
+let devHeading = null, motion = null, sensorsOn = false;
+const tilt = { b0: null, g0: null };
+async function askMotion() {
+  try { if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') await DeviceOrientationEvent.requestPermission(); } catch (e) {}
+  try { if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') await DeviceMotionEvent.requestPermission(); } catch (e) {}
+  attachSensors();
+}
+function attachSensors() {
+  if (sensorsOn) return; sensorsOn = true;
+  const ori = e => {
+    if (e.webkitCompassHeading != null) devHeading = e.webkitCompassHeading; else if (e.absolute && e.alpha != null) devHeading = (360 - e.alpha) % 360;
+    if (e.beta == null) return;
+    if (tilt.b0 == null) { tilt.b0 = e.beta; tilt.g0 = e.gamma; }
+    tilt.b0 += (e.beta - tilt.b0) * .02; tilt.g0 += (e.gamma - tilt.g0) * .02;
+    const d = $('#dome'); if (d) d.style.transform = `translate(${clamp((e.gamma - tilt.g0) * 1.1, -16, 16).toFixed(1)}px,${clamp((e.beta - tilt.b0) * .8, -12, 12).toFixed(1)}px)`;
+  };
+  addEventListener('deviceorientation', ori); addEventListener('deviceorientationabsolute', ori);
+  addEventListener('devicemotion', e => { const a = e.acceleration; if (a && a.x != null) motion = { x: a.x, y: a.y, z: a.z, t: performance.now() }; });
+}
+function openCompass() {
+  askMotion();
+  let ticks = ''; for (let i = 0; i < 360; i += 5) { const big = i % 30 === 0; const [x0, y0] = [150 + (big ? 118 : 124) * Math.sin(i * rad), 150 - (big ? 118 : 124) * Math.cos(i * rad)], [x1, y1] = [150 + 132 * Math.sin(i * rad), 150 - 132 * Math.cos(i * rad)];
+    ticks += `<line x1="${x0}" y1="${y0}" x2="${x1}" y2="${y1}" style="stroke:var(${big ? '--ink-2' : '--ink-3'})" stroke-width="${big ? 2 : 1}"/>`; }
+  const lab = ['N', 'O', 'S', 'W'].map((l, i) => `<text x="${150 + 98 * Math.sin(i * 90 * rad)}" y="${155 - 98 * Math.cos(i * 90 * rad)}" text-anchor="middle" font-size="${i ? 17 : 20}" style="fill:var(${i ? '--ink-2' : '--accent'})" font-weight="600">${l}</text>`).join('');
+  const sh = openSheet('Kompass', `<div class="dial"><svg viewBox="0 0 300 300"><circle cx="150" cy="150" r="146" style="fill:var(--meta)"/><circle cx="150" cy="150" r="146" fill="none" style="stroke:var(--glass-edge)"/><g id="cdial">${ticks}${lab}</g><path d="M150 6 L158 26 L142 26Z" style="fill:var(--accent)"/></svg></div>
+   <div class="bigval num" id="c-deg">–</div><div class="subval" id="c-src">Warte auf Richtung …</div>
+   <div class="kv"><div class="st glass"><div class="l">Breite</div><div class="v num" id="c-lat">–</div></div><div class="st glass"><div class="l">Länge</div><div class="v num" id="c-lon">–</div></div><div class="st glass"><div class="l">Höhe</div><div class="v num" id="c-alt">–</div></div><div class="st glass"><div class="l">Genauigkeit</div><div class="v num" id="c-acc">–</div></div></div>
+   <p class="note">Halte das iPhone flach. Ohne Kompassfreigabe zeigt Tempo die GPS-Fahrtrichtung, sobald du dich bewegst.</p>`, { onClose: () => cancelAnimationFrame(rf) });
+  let rf = 0, shown = null;
+  const loop = () => { const dev = devHeading != null, h = dev ? devHeading : live.hdg;
+    if (h != null) { shown = shown == null ? h : shown + ((((h - shown) % 360) + 540) % 360 - 180) * .15;
+      $('#cdial', sh.body).setAttribute('transform', `rotate(${-shown} 150 150)`);
+      $('#c-deg', sh.body).innerHTML = `${Math.round((h + 360) % 360)}°<small>${cardinal(h)}</small>`; $('#c-src', sh.body).textContent = dev ? 'Magnetkompass' : 'GPS-Fahrtrichtung'; }
+    const f = live.fix; if (f) { $('#c-lat', sh.body).textContent = nf(f.lat, 5) + '°'; $('#c-lon', sh.body).textContent = nf(f.lon, 5) + '°'; $('#c-alt', sh.body).textContent = live.alt != null ? fAlt(live.alt).join(' ') : '–'; $('#c-acc', sh.body).textContent = `±${Math.round(f.acc)} m`; }
+    rf = requestAnimationFrame(loop); };
+  loop();
+}
+function openG() {
+  askMotion();
+  const sh = openSheet('G-Kräfte', `<div class="dial"><svg viewBox="0 0 300 300"><circle cx="150" cy="150" r="146" style="fill:var(--meta)"/>
+    ${[.5, 1, 1.5].map(g => `<circle cx="150" cy="150" r="${g / 1.5 * 132}" fill="none" style="stroke:var(--track)" stroke-width="1.2"/><text x="${154 + g / 1.5 * 132 * .707}" y="${146 - g / 1.5 * 132 * .707}" font-size="10" style="fill:var(--ink-3)">${nf(g, 1)} g</text>`).join('')}
+    <line x1="150" y1="14" x2="150" y2="286" style="stroke:var(--track)"/><line x1="14" y1="150" x2="286" y2="150" style="stroke:var(--track)"/>
+    <text x="150" y="30" text-anchor="middle" font-size="11" style="fill:var(--ink-3)">Beschleunigen</text><text x="150" y="280" text-anchor="middle" font-size="11" style="fill:var(--ink-3)">Bremsen</text>
+    <polyline id="g-trail" fill="none" style="stroke:var(--accent)" stroke-opacity=".35" stroke-width="2" points=""/><circle id="g-dot" cx="150" cy="150" r="11" style="fill:var(--accent)" stroke="#fff" stroke-width="2"/></svg></div>
+   <div class="bigval num" id="g-now">0,00<small>g</small></div><div class="subval" id="g-src">–</div>
+   <div class="kv"><div class="st glass"><div class="l">Beschleunigen</div><div class="v num" id="g-a">0,00 g</div></div><div class="st glass"><div class="l">Bremsen</div><div class="v num" id="g-b">0,00 g</div></div><div class="st glass"><div class="l">Kurve links</div><div class="v num" id="g-l">0,00 g</div></div><div class="st glass"><div class="l">Kurve rechts</div><div class="v num" id="g-r">0,00 g</div></div></div>
+   <div class="btnrow"><button class="btn glass press gl" id="g-reset">Zurücksetzen</button></div>
+   <p class="note">Für genaue Werte das iPhone hochkant und fest in die Halterung stecken, Bildschirm zum Fahrer. Ohne Bewegungssensor schätzt Tempo die Längs-Kraft aus dem GPS.</p>`, { onClose: () => cancelAnimationFrame(rf) });
+  let rf = 0, sx = 0, sy = 0; const pk = { a: 0, b: 0, l: 0, r: 0 }, trail = []; let lastV = null;
+  $('#g-reset', sh.body).onclick = () => { Object.keys(pk).forEach(k => pk[k] = 0); trail.length = 0; };
+  const loop = () => {
+    let gx = 0, gy = 0, src;
+    if (motion && performance.now() - motion.t < 1000) { gx = motion.x / 9.81; gy = -motion.z / 9.81; src = 'Bewegungssensor'; }
+    else { src = 'GPS-Schätzung'; const f = live.fix; if (f && live.hist.length > 1) { const p = live.hist[live.hist.length - 2], dt = (f.t - p.t) / 1000; if (dt > 0 && dt < 3) gy = ((f.spd || 0) - (p.spd || 0)) / dt / 9.81; } }
+    sx += (gx - sx) * .15; sy += (gy - sy) * .15;
+    pk.a = Math.max(pk.a, sy); pk.b = Math.max(pk.b, -sy); pk.l = Math.max(pk.l, -sx); pk.r = Math.max(pk.r, sx);
+    const px = 150 + clamp(sx / 1.5, -1, 1) * 132, py = 150 - clamp(sy / 1.5, -1, 1) * 132;
+    trail.push(`${px.toFixed(1)},${py.toFixed(1)}`); if (trail.length > 90) trail.shift();
+    $('#g-dot', sh.body).setAttribute('cx', px); $('#g-dot', sh.body).setAttribute('cy', py); $('#g-trail', sh.body).setAttribute('points', trail.join(' '));
+    $('#g-now', sh.body).innerHTML = `${nf(Math.hypot(sx, sy), 2)}<small>g</small>`; $('#g-src', sh.body).textContent = src;
+    ['a', 'b', 'l', 'r'].forEach(k => $('#g-' + k, sh.body).textContent = nf(pk[k], 2) + ' g');
+    rf = requestAnimationFrame(loop);
+  };
+  loop();
+}
+
+/* ---------- Sprintmessung ---------- */
+const ZT = { kmh: [50, 100, 200], mph: [30, 60, 100], kn: [10, 20, 30], pace: [10, 20, 30] };
+const Zero = {
+  sh: null, state: 'off', prev: null, t0: 0, res: null,
+  tgt() { const uk = unitKey() === 'pace' ? 'kmh' : unitKey(); return ZT[uk][S.zeroTarget] / UNITS[uk].f; },
+  onFix(f) {
+    if (this.state === 'off') return; const v = f.spd || 0, p = this.prev;
+    if (this.state === 'wait' && v < .4) this.set('ready');
+    else if (this.state === 'ready' && v > .8 && p) { const s0 = .3; this.t0 = p.t + (f.t - p.t) * clamp((s0 - p.spd) / ((v - p.spd) || 1), 0, 1); this.set('run'); }
+    else if (this.state === 'run') {
+      const T = this.tgt();
+      if (v >= T && p) { const te = p.t + (f.t - p.t) * clamp((T - p.spd) / ((v - p.spd) || 1), 0, 1); this.res = (te - this.t0) / 1000; this.done(); }
+      else if (v < .3) this.set('ready');
+    }
+    this.prev = { t: f.t, spd: v };
+  },
+  set(s) { this.state = s; this.ui(); },
+  done() { const uk = unitKey() === 'pace' ? 'kmh' : unitKey(), lbl = `0–${ZT[uk][S.zeroTarget]} ${UNITS[uk].lbl}`;
+    S.zeroResults.push({ s: this.res, l: lbl, t: Date.now() }); S.zeroResults.sort((a, b) => a.s - b.s); S.zeroResults = S.zeroResults.slice(0, 8); save();
+    beep('ok'); say(`${nf(this.res, 1)} Sekunden`); this.set('done'); },
+  ui() { if (!this.sh) return; const b = this.sh.body, st = $('#z-st', b);
+    st.textContent = { wait: 'Bitte anhalten', ready: 'Bereit – fahr los', run: 'Messung läuft', done: 'Fertig', off: '' }[this.state];
+    if (this.state === 'done') $('#z-t', b).innerHTML = `${nf(this.res, 2)}<small> s</small>`;
+    if (this.state === 'ready') $('#z-t', b).innerHTML = `0,00<small> s</small>`;
+    $('#z-go', b).innerHTML = this.state === 'done' ? 'Neue Messung' : 'Abbrechen';
+    $('#z-list', b).innerHTML = S.zeroResults.length ? S.zeroResults.map((r, i) => `<div class="row"><span class="ic" style="color:var(--accent)">${i + 1}</span><span class="tx"><div class="t1">${nf(r.s, 2)} s</div><div class="t2">${r.l} · ${fDate(r.t)}</div></span></div>`).join('') : '<div class="empty">Noch keine Messungen.</div>';
+  },
+};
+function openZero() {
+  const uk = unitKey() === 'pace' ? 'kmh' : unitKey();
+  const sh = openSheet('Sprintmessung', `${seg('zeroTarget', ZT[uk].map((v, i) => [i, `0–${v}`]), S.zeroTarget)}
+   <div class="zero-time" id="z-t">0,00<small> s</small></div><div class="zero-state" id="z-st"></div>
+   <div class="btnrow"><button class="btn glass press gl" id="z-go">Abbrechen</button></div>
+   <div class="sec"><span>Bestzeiten</span></div><div class="list glass" id="z-list"></div>
+   <p class="note">Nur auf abgesperrter Strecke messen. Tempo erkennt Start und Ziel automatisch und rechnet zwischen den GPS-Messungen genau nach, die Abweichung liegt meist bei etwa 0,1 bis 0,3 Sekunden.</p>`, { onClose: () => { Zero.state = 'off'; Zero.sh = null; cancelAnimationFrame(rf); } });
+  Zero.sh = sh; Zero.prev = null; Zero.set(live.v < .4 ? 'ready' : 'wait');
+  $$('[data-seg] button', sh.body).forEach(b => b.onclick = () => { S.zeroTarget = +b.dataset.v; save(); $$('[data-seg] button', sh.body).forEach(x => x.classList.toggle('on', x === b)); Zero.set(live.v < .4 ? 'ready' : 'wait'); });
+  $('#z-go', sh.body).onclick = () => { if (Zero.state === 'done') Zero.set(live.v < .4 ? 'ready' : 'wait'); else sh.close(); };
+  let rf = 0; const loop = () => { if (Zero.state === 'run') $('#z-t', sh.body).innerHTML = `${nf(Math.max(0, Date.now() - Zero.t0) / 1000, 2)}<small> s</small>`; rf = requestAnimationFrame(loop); }; loop();
+}
+
+/* ---------- Parkplatz ---------- */
+function openParking() {
+  const sh = openSheet('Parkplatz', '', { onClose: () => cancelAnimationFrame(rf) }); let rf = 0;
+  const render = () => {
+    const P = S.parking;
+    if (!P) { sh.body.innerHTML = `<div class="card glass empty">${ico('park')}<div>Kein Parkplatz gespeichert.</div></div><div class="btnrow"><button class="btn btn-acc press" id="p-set">${ico('park')}Hier merken</button></div><p class="note">Am Ende jeder Auto- oder Motorradfahrt merkt sich Tempo den Parkplatz automatisch.</p>`;
+      $('#p-set', sh.body).onclick = () => { if (!live.fix) { toast('Noch keine Position'); return; } S.parking = { lat: live.fix.lat, lon: live.fix.lon, t: Date.now() }; save(); updateParkMarker(); render(); toast('Parkplatz gespeichert'); }; return; }
+    sh.body.innerHTML = `<div class="dial" style="width:min(56vw,220px)"><svg viewBox="0 0 300 300"><circle cx="150" cy="150" r="146" style="fill:var(--meta)"/><circle cx="150" cy="150" r="146" fill="none" style="stroke:var(--glass-edge)"/><g id="p-arr"><path d="M150 40 L196 170 L150 146 L104 170Z" style="fill:var(--accent)"/></g></svg></div>
+      <div class="bigval num" id="p-d">–</div><div class="subval" id="p-s">gespeichert ${fDate(P.t)}, ${fTime(P.t)}</div>
+      <div class="btnrow"><a class="btn btn-acc press" style="text-decoration:none" href="https://maps.apple.com/?daddr=${P.lat},${P.lon}&dirflg=w">${ico('map')}Route in Karten</a></div>
+      <div class="btnrow"><button class="btn glass press gl" id="p-map">Auf Karte zeigen</button><button class="btn glass press gl" id="p-set">Neu setzen</button></div>
+      <div class="btnrow"><button class="btn glass press dng" id="p-del">${ico('trash')}Löschen</button></div>`;
+    $('#p-map', sh.body).onclick = () => { sh.close(); showView('karte'); setFollow(false); setTimeout(() => map && map.setView([P.lat, P.lon], 17), 120); };
+    $('#p-set', sh.body).onclick = () => { if (!live.fix) return; S.parking = { lat: live.fix.lat, lon: live.fix.lon, t: Date.now() }; save(); updateParkMarker(); render(); toast('Parkplatz aktualisiert'); };
+    $('#p-del', sh.body).onclick = () => { S.parking = null; save(); updateParkMarker(); render(); };
+  };
+  render(); askMotion();
+  const loop = () => { const P = S.parking, f = live.fix;
+    if (P && f && $('#p-d', sh.body)) { const d = hav(f, P), b = bearing(f, P), h = devHeading ?? live.hdg ?? 0;
+      $('#p-d', sh.body).textContent = fDistShort(d); $('#p-arr', sh.body).setAttribute('transform', `rotate(${(b - h).toFixed(1)} 150 150)`); }
+    rf = requestAnimationFrame(loop); };
+  loop();
+}
+
+/* ---------- Wetter ---------- */
+let wxCache = null;
+const WX = c => c === 0 ? ['Klar', 'wx-sun'] : c === 1 ? ['Überwiegend klar', 'wx-sun'] : c === 2 ? ['Teils bewölkt', 'wx-part'] : c === 3 ? ['Bedeckt', 'wx-cloud']
+  : c <= 48 ? ['Nebel', 'wx-fog'] : c <= 57 ? ['Nieselregen', 'wx-rain'] : c <= 67 ? ['Regen', 'wx-rain'] : c <= 77 ? ['Schnee', 'wx-snow'] : c <= 82 ? ['Regenschauer', 'wx-rain'] : c <= 86 ? ['Schneeschauer', 'wx-snow'] : ['Gewitter', 'wx-storm'];
+async function loadWeather(silent) {
+  const f = live.fix; if (!f) { if (!silent) toast('Noch keine Position'); return null; }
+  if (wxCache && Date.now() - wxCache._t < 15 * 60000 && hav(wxCache._p, f) < 10000) return wxCache;
+  try { const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${f.lat.toFixed(3)}&longitude=${f.lon.toFixed(3)}&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,relative_humidity_2m,is_day&hourly=temperature_2m,weather_code,precipitation_probability&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset&timezone=auto&forecast_days=2`);
+    const j = await r.json(); if (!j.current) throw 0; j._t = Date.now(); j._p = { lat: f.lat, lon: f.lon }; wxCache = j; if (curView === 'mehr' && !sheets.length) renderMore(); return j; }
+  catch (e) { if (!silent) toast('Wetter nicht erreichbar'); return null; }
+}
+async function openWeather() {
+  const sh = openSheet('Wetter', `<div class="empty">Lade Wetter …</div>`);
+  const j = await loadWeather(); if (!j) { sh.body.innerHTML = `<div class="empty">Wetter ist gerade nicht verfügbar.</div>`; return; }
+  const c = j.current, [txt, icn] = WX(c.weather_code), d = j.daily, now = Date.now();
+  const hrs = j.hourly.time.map((t, i) => ({ t: new Date(t).getTime(), tp: j.hourly.temperature_2m[i], c: j.hourly.weather_code[i], p: j.hourly.precipitation_probability[i] })).filter(h => h.t > now - 3600e3).slice(0, 12);
+  sh.body.innerHTML = `<div class="card glass"><div class="wx-now">${ico(!c.is_day && c.weather_code <= 1 ? 'wx-moon' : icn)}<div><div class="big num">${nf(Math.round(c.temperature_2m))}°</div></div><div><div style="font-size:17px">${txt}</div><div class="note" style="margin:2px 0 0">Gefühlt ${nf(Math.round(c.apparent_temperature))}° · ${nf(Math.round(d.temperature_2m_min[0]))}° bis ${nf(Math.round(d.temperature_2m_max[0]))}°</div></div></div></div>
+   <div class="sec"><span>Nächste Stunden</span></div><div class="hours">${hrs.map(h => `<div class="hour glass"><div class="t">${new Date(h.t).getHours()} Uhr</div>${ico(WX(h.c)[1], 'width:22px;height:22px;margin-top:6px;color:var(--accent)')}<div class="tp num">${nf(Math.round(h.tp))}°</div><div class="pp">${h.p ? h.p + ' %' : ''}</div></div>`).join('')}</div>
+   <div class="kv"><div class="st glass"><div class="l">Wind</div><div class="v num">${nf(Math.round(c.wind_speed_10m))}<small>km/h</small></div></div><div class="st glass"><div class="l">Luftfeuchte</div><div class="v num">${nf(c.relative_humidity_2m)}<small>%</small></div></div>
+   <div class="st glass"><div class="l">Sonnenaufgang</div><div class="v num">${fTime(d.sunrise[0])}</div></div><div class="st glass"><div class="l">Sonnenuntergang</div><div class="v num">${fTime(d.sunset[0])}</div></div></div>
+   <p class="note">Daten: Open-Meteo.</p>`;
+}
+
+/* ---------- HUD ---------- */
+let hudT;
+function enterHud() {
+  unlockAudio(); const h = $('#hud'); h.classList.add('on'); h.classList.toggle('mirror', S.hudMirror); h.classList.toggle('night', isNight());
+  showHudUi(); wake(true);
+}
+function showHudUi() { const h = $('#hud'); h.classList.add('ui'); clearTimeout(hudT); hudT = setTimeout(() => h.classList.remove('ui'), 3500); }
+$('#hud').addEventListener('click', e => { if (!e.target.closest('button')) showHudUi(); });
+$('#hud-mirror').onclick = () => { S.hudMirror = !S.hudMirror; save(); $('#hud').classList.toggle('mirror', S.hudMirror); showHudUi(); };
+$('#hud-close').onclick = () => { $('#hud').classList.remove('on', 'ui'); wake(); };
+
+/* ---------- Taschenmodus ---------- */
+let pkT, holdT, holdRaf;
+function enterPocket() {
+  unlockAudio(); if (!trip) startTrip(); else if (trip.status === 'pause') resumeTrip();
+  const p = $('#pocket'); p.classList.add('on'); showPkUi(); wake(true); say('Taschenmodus');
+}
+function showPkUi() { const p = $('#pocket'); p.classList.add('ui'); updatePk(); clearTimeout(pkT); pkT = setTimeout(() => p.classList.remove('ui'), 3500); }
+function updatePk() { if (trip) $('#pk-sub').textContent = `${PROF(trip.profile).noun} läuft · ${fDist(trip.st.dist).join(' ')} · ${fDur(elapsed(trip) / 1000).join(' ')}`; }
+$('#pocket').addEventListener('pointerdown', e => { if (!e.target.closest('#pk-ring')) showPkUi(); });
+(() => { const ring = $('#pk-ring'), prog = $('#pk-prog');
+  const stop = () => { clearTimeout(holdT); cancelAnimationFrame(holdRaf); prog.style.strokeDashoffset = 283; };
+  ring.addEventListener('pointerdown', e => { e.preventDefault(); showPkUi(); const t0 = performance.now();
+    const f = () => { const k = Math.min(1, (performance.now() - t0) / 1500); prog.style.strokeDashoffset = 283 * (1 - k); if (k < 1) holdRaf = requestAnimationFrame(f); }; f();
+    holdT = setTimeout(() => { stop(); $('#pocket').classList.remove('on', 'ui'); wake(); }, 1500); });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => ring.addEventListener(ev, stop)); })();
+
+/* ---------- Bildschirm wach halten ---------- */
+let wl = null;
+async function wake(force) {
+  const want = force || S.keepAwake === 'immer' || (S.keepAwake === 'fahrt' && trip) || $('#hud').classList.contains('on') || $('#pocket').classList.contains('on');
+  if (!want) { release(); return; }
+  if (wl || !('wakeLock' in navigator) || document.visibilityState !== 'visible') return;
+  try { wl = await navigator.wakeLock.request('screen'); wl.addEventListener('release', () => { wl = null; }); } catch (e) {}
+}
+function release() { if (S.keepAwake === 'immer') return; if (wl) { wl.release().catch(() => {}); wl = null; } }
+
+/* ---------- Demofahrt ---------- */
+const Demo = {
+  on: false, tm: null, s: null,
+  start() {
+    this.on = true; const ski = S.profile === 'ski';
+    this.s = { lat: ski ? 47.4243 : 48.2105, lon: ski ? 12.3567 : 16.3605, hdg: ski ? 200 : 75, v: 0, alt: ski ? 1950 : 182, k: 0, t: Date.now() };
+    const rate = +params.get('fast') || 1;
+    this.tm = setInterval(() => { for (let i = 0; i < rate; i++) this.step(); }, rate > 1 ? 200 : 1000);
+    toast('Demofahrt läuft – Tempo zeigt simulierte Werte', 3500);
+  },
+  stop() { this.on = false; clearInterval(this.tm); Limits.cur = null; renderLimit(); live.v = 0; kick(); toast('Demo beendet'); },
+  step() {
+    const s = this.s, P = PROF(); s.k++; s.t += 1000; let vt;
+    if (S.profile === 'ski') { const ph = s.k % 170; if (ph < 100) { vt = 13 + 8 * Math.sin(ph / 7) + (ph > 60 && ph < 75 ? 7 : 0); s.alt -= s.v * .26; } else { vt = 5; s.alt += 5 * .4; s.hdg = 20; } if (ph === 0) s.hdg = 200; }
+    else if (S.profile === 'auto' || S.profile === 'moto') { const ph = s.k % 150; vt = ph < 8 ? 0 : ph < 55 ? 50 / 3.6 : ph < 100 ? 100 / 3.6 : 130 / 3.6; Limits.cur = ph < 55 ? 50 : ph < 100 ? 100 : 130; vt *= .93 + .1 * Math.sin(s.k / 9); if (ph === 97 || ph === 98) vt = 118 / 3.6; renderLimit(); }
+    else vt = P.max / 3.6 * (.42 + .16 * Math.sin(s.k / 23));
+    s.v += clamp(vt - s.v, -3.2, 2.6); s.v = Math.max(0, s.v);
+    s.hdg = (s.hdg + Math.sin(s.k / 14) * 3.5 + 360) % 360;
+    const d = s.v; s.lat += d * Math.cos(s.hdg * rad) / 111320; s.lon += d * Math.sin(s.hdg * rad) / (111320 * Math.cos(s.lat * rad));
+    onPos({ timestamp: s.t, coords: { latitude: s.lat, longitude: s.lon, accuracy: 4 + Math.random() * 2, altitude: s.alt + (Math.random() - .5) * 2, altitudeAccuracy: 4, speed: s.v + (Math.random() - .5) * .2, heading: s.hdg } });
+  },
+};
+
+/* ---------- Begrüßung ---------- */
+function welcome() {
+  const sh = openSheet('Willkommen bei Tempo', `<p class="note" style="margin:-4px 4px 14px;font-size:15px">Ein edler GPS-Tachometer für Auto, Motorrad, Rad, Ski, Laufen und Boot. Kostenlos, ohne Konto, alle Daten bleiben auf deinem iPhone.</p>
+   ${isIOS && !standalone ? `<div class="card glass" style="margin-bottom:12px"><div style="font-weight:600;margin-bottom:4px">Zum Home-Bildschirm hinzufügen</div><div class="note" style="margin:0">In Safari unten auf Teilen tippen, dann „Zum Home-Bildschirm“. Tempo startet dann im Vollbild wie eine echte App.</div></div>` : ''}
+   <div class="list glass">
+    <div class="row"><span class="ic">${ico('locate')}</span><span class="tx"><div class="t1">Standort</div><div class="t2">Für Tempo, Strecke und Karte</div></span></div>
+    <div class="row"><span class="ic">${ico('compass')}</span><span class="tx"><div class="t1">Bewegung und Ausrichtung</div><div class="t2">Kompass, G-Kräfte, Lichtreflex im Glas</div></span></div>
+    <div class="row"><span class="ic">${ico('pocket')}</span><span class="tx"><div class="t1">Bildschirm bleibt an</div><div class="t2">Nur bei eingeschaltetem Display</div></span></div></div>
+   <div class="btnrow"><button class="btn btn-acc press" id="w-go">Los geht’s</button></div>`);
+  $('#w-go', sh.body).onclick = () => { unlockAudio(); askMotion(); startGPS(); S.welcomed = true; save(); sh.close(); wake(); };
+}
+
+/* ---------- Ereignisse ---------- */
+$$('.tab').forEach(t => t.onclick = () => showView(t.dataset.v));
+$('#btn-profile').onclick = openProfiles;
+$('#g-unit').onclick = cycleUnit;
+$('#btn-hud').onclick = enterHud;
+$('#btn-pocket').onclick = enterPocket;
+$('#map-follow').onclick = () => setFollow(true);
+$('#map-park').onclick = openParking;
+$('#map-rec').onclick = () => showView('tacho');
+(() => { const g = $('#gauge'); let x0 = null, y0 = null;
+  g.addEventListener('pointerdown', e => { x0 = e.clientX; y0 = e.clientY; });
+  g.addEventListener('pointerup', e => { if (x0 == null) return; const dx = e.clientX - x0, dy = e.clientY - y0; x0 = null;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) { S.style = S.style === 'digital' ? 'zeiger' : 'digital'; save(); buildGauge(); renderSpeed(disp, true); } }); })();
+document.addEventListener('pointerdown', () => { lastTouch = Date.now(); setCalm(false); unlockAudio(); if (!wl) wake(); }, true);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { wake(); applyTheme(); } else persistTrip(); });
+addEventListener('pagehide', persistTrip);
+
+/* ---------- Takt (1 s) ---------- */
+let tickN = 0;
+setInterval(() => {
+  tickN++;
+  if (live.lastT) { const age = Date.now() - live.lastT;
+    if (age > 8000) setGps(live.err === 1 ? 'bad' : 'weak', 'Kein Signal');
+    if (age > 20000 && live.v) { live.v = 0; kick(); } }
+  renderTiles();
+  if (trip && tickN % 15 === 0) persistTrip();
+  if ($('#pocket').classList.contains('on')) updatePk();
+  if (curView === 'tacho' && live.v * 3.6 > 12 && Date.now() - lastTouch > 6000 && !sheets.length) setCalm(true);
+  else if (live.v * 3.6 < 4) setCalm(false);
+  if (tickN % 60 === 0) applyTheme();
+}, 1000);
+
+/* ---------- Start ---------- */
+try { const c = JSON.parse(localStorage.getItem('tempo.cur') || 'null'); if (c && c.pts) { trip = c; if (trip.status === 'rec') { trip.status = 'pause'; trip.pauseAt = trip.savedAt || Date.now(); } trip.st.prev = null; setTimeout(() => toast('Letzte Aufzeichnung wiederhergestellt – pausiert'), 800); } } catch (e) {}
+applyTheme(); renderProfileBtn(); renderUnit(); buildGauge(true); renderCtrl(); renderTiles(); renderLimit(); updateMeta();
+setGps('none', 'Suche GPS');
+if (params.get('demo')) { if (PROFILES[params.get('demo')]) { S.profile = params.get('demo'); applyProfile(); } S.welcomed = true; Demo.start(); }
+else if (!S.welcomed) setTimeout(welcome, 400); else { startGPS(); attachSensors(); }
+if (params.get('view')) showView(params.get('view'));
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+window.__tempo = { S, live, get trip() { return trip; }, startTrip, stopTrip, showView, openTrip, allTrips, openSettings, Demo, enterHud, enterPocket, openProfiles, openRecords, openCompass, openG, openZero, openParking, openWeather };
+})();

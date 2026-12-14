@@ -1,0 +1,19 @@
+TEMPO – GPS-Tachometer
+======================
+
+Alle Dateien liegen ohne Unterordner nebeneinander, damit sie sich am
+iPhone auf einmal zu GitHub hochladen lassen.
+
+Tipps
+- Profil oben links wählen (Auto, Motorrad, Rad, Ski, Laufen, Boot).
+- Auf die Einheit unter der Zahl tippen wechselt km/h, mph, Knoten (Laufen: min/km).
+- Über den Tacho wischen wechselt zwischen Zeiger und Digital.
+- „Beenden“ gedrückt halten, damit nichts versehentlich stoppt.
+- Skifahren: Skitag starten, dann den Mond-Knopf oben rechts (Taschenmodus).
+  Der Bildschirm bleibt schwarz und gesperrt, entsperren durch Halten.
+- Ausprobieren ohne Fahrt: Mehr › Über Tempo › Demofahrt.
+- Ab und zu unter Mehr › Daten und Sicherung exportieren.
+
+Hinweis: Als Web-App misst Tempo nur bei eingeschaltetem Bildschirm.
+Blitzer-Hinweise sind standardmäßig aus; in Deutschland und der Schweiz
+sind sie während der Fahrt verboten.
