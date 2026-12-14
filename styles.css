@@ -402,3 +402,6 @@ body.calm .tabbar{opacity:0;transform:translateY(30px);pointer-events:none}
 .cluster.sq b:nth-child(3)::after{content:"";position:absolute;inset:0;margin:auto;width:7px;height:7px;border-radius:4px;background:var(--accent);box-shadow:-4px 0 0 -1px var(--accent),4px 0 0 -1px var(--accent)}
 .st.more{display:grid;place-items:center;min-height:62px}
 @keyframes pop{from{opacity:0;transform:scale(.9) translateY(6px)}to{opacity:1;transform:none}}
+
+#b-start.locked{opacity:.45;pointer-events:none;transition:opacity .3s}
+#b-start{transition:opacity .3s}

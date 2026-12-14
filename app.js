@@ -11,16 +11,16 @@ const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const params = new URLSearchParams(location.search);
-const VERSION = '3.4';
+const VERSION = '3.5';
 
 /* ---------- Profile & Einheiten ---------- */
 const PROFILES = {
   auto: { name: 'Auto', noun: 'Fahrt', verb: 'Fahrt starten', max: 200, unit: 'kmh', limit: true, minMove: .7, accMax: 11, tiles: ['dist', 'time', 'avg', 'max'], fuel: true, desc: 'Tempolimit, Warnungen, HUD' },
   moto: { name: 'Motorrad', noun: 'Ausfahrt', verb: 'Fahrt starten', max: 240, unit: 'kmh', limit: true, minMove: .7, accMax: 13, tiles: ['dist', 'time', 'avg', 'max'], fuel: true, desc: 'Tempolimit, Warnungen, G-Kräfte' },
   rad: { name: 'Rad', noun: 'Radtour', verb: 'Tour starten', max: 60, unit: 'kmh', limit: false, minMove: .6, accMax: 6, tiles: ['dist', 'time', 'avg', 'up'], desc: 'Schnitt, Höhenmeter' },
-  ski: { name: 'Ski', noun: 'Skitag', verb: 'Skitag starten', max: 120, unit: 'kmh', limit: false, minMove: .8, accMax: 7, tiles: ['max', 'runs', 'down', 'dist'], desc: 'Höchsttempo, Abfahrten, Tiefenmeter' },
+  ski: { name: 'Ski', noun: 'Skitag', verb: 'Skitag starten', max: 120, unit: 'kmh', limit: false, minMove: .8, accMax: 7, tiles: ['max', 'runs', 'dist', 'elapsed'], desc: 'Höchsttempo, Abfahrten, Tiefenmeter' },
   lauf: { name: 'Laufen', noun: 'Lauf', verb: 'Lauf starten', max: 24, unit: 'pace', limit: false, minMove: .45, accMax: 4, tiles: ['dist', 'time', 'pace', 'up'], desc: 'Pace in min/km' },
-  boot: { name: 'Boot', noun: 'Törn', verb: 'Törn starten', max: 40, unit: 'kn', limit: false, minMove: .3, accMax: 5, tiles: ['dist', 'time', 'avg', 'course'], desc: 'Knoten, Kurs' },
+  boot: { name: 'Boot', noun: 'Törn', verb: 'Törn starten', max: 40, unit: 'kn', limit: false, minMove: .3, accMax: 5, tiles: ['dist', 'time', 'avg', 'max'], desc: 'Knoten, Kurs' },
 };
 const PICON = { auto: 'auto', moto: 'moto', rad: 'rad', ski: 'ski', lauf: 'lauf', boot: 'boot' };
 const UNITS = {
@@ -591,15 +591,23 @@ function renderCtrl() {
   if (!trip) c.innerHTML = `<button class="btn btn-acc press" id="b-start">${ico('play')}${P.verb}</button>`;
   else if (trip.status === 'rec') c.innerHTML = `<button class="btn glass press" id="b-pause">${ico('pause')}Pause</button><button class="btn glass" id="b-stop"><span class="hold-fill"></span>${ico('stop')}Beenden</button>`;
   else c.innerHTML = `<button class="btn btn-acc press" id="b-resume">${ico('play')}Weiter</button><button class="btn glass" id="b-stop"><span class="hold-fill"></span>${ico('stop')}Beenden</button>`;
-  $('#b-start') && ($('#b-start').onclick = startTrip);
+  const bs = $('#b-start');
+  if (bs) {
+    const left = ctrlLock - Date.now();
+    if (left > 0) { bs.classList.add('locked'); setTimeout(() => bs.classList.remove('locked'), left); }
+    let downHere = false;
+    bs.addEventListener('pointerdown', () => { downHere = Date.now() > ctrlLock; });
+    bs.onclick = e => { if (Date.now() < ctrlLock || (e.pointerType !== undefined && e.detail && !downHere)) return; downHere = false; startTrip(); };
+  }
   $('#b-pause') && ($('#b-pause').onclick = pauseTrip);
   $('#b-resume') && ($('#b-resume').onclick = resumeTrip);
   const s = $('#b-stop'); if (s) holdButton(s, stopTrip, () => toast('Zum Beenden gedrückt halten'));
   const mr = $('#map-rec'); mr.style.display = trip ? '' : 'none';
 }
+let ctrlLock = 0;
 function holdButton(el, done, tap) {
   let tm = null, t0 = 0;
-  const down = e => { e.preventDefault(); t0 = Date.now(); el.classList.add('holding'); tm = setTimeout(() => { el.classList.remove('holding'); tm = null; done(); }, 1100); };
+  const down = e => { e.preventDefault(); t0 = Date.now(); el.classList.add('holding'); tm = setTimeout(() => { el.classList.remove('holding'); tm = null; ctrlLock = Date.now() + 1500; done(); }, 1100); };
   const up = () => { if (!tm) return; clearTimeout(tm); tm = null; el.classList.remove('holding'); if (Date.now() - t0 < 400 && tap) tap(); };
   el.addEventListener('pointerdown', down); ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => el.addEventListener(ev, up));
   el.addEventListener('contextmenu', e => e.preventDefault());
@@ -607,6 +615,7 @@ function holdButton(el, done, tap) {
 const TILES = {
   dist: { l: 'Strecke', v: (st, uk) => vu(fDist(st.dist, uk)) },
   time: { l: 'Fahrzeit', v: st => vu(fDur(st.moving)) },
+  elapsed: { l: 'Zeit', v: () => vu(fDur(trip ? elapsed(trip) / 1000 : 0)) },
   avg: { l: 'Schnitt', v: (st, uk) => vu(fSpdU(st.moving > 0 ? st.dist / st.moving : 0, uk === 'pace' ? 'kmh' : uk)) },
   max: { get l() { return trip ? 'Maximum' : 'Maximum heute'; }, v: (st, uk) => vu(fSpdU((trip ? st.max : S.dayMax && S.dayMax.d === dayKey() ? S.dayMax.v : 0), uk === 'pace' ? 'kmh' : uk)) },
   up: { l: 'Höhenmeter', v: (st, uk) => vu(fAlt(st.up, uk)) },
