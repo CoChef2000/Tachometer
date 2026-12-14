@@ -11,7 +11,7 @@ const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const params = new URLSearchParams(location.search);
-const VERSION = '1.5';
+const VERSION = '1.6';
 
 /* ---------- Profile & Einheiten ---------- */
 const PROFILES = {
@@ -610,14 +610,14 @@ function setCalm(on) { if (on === calm) return; calm = on; document.body.classLi
 /* ---------- Karte ---------- */
 let map = null, tileL, posM, accC, routeL, parkM, follow = true;
 const lightTheme = () => document.body.classList.contains('theme-weiss');
-const tileURL = () => `https://{s}.basemaps.cartocdn.com/${lightTheme() ? 'light_all' : 'dark_all'}/{z}/{x}/{y}{r}.png`;
-const ATTR = '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> © <a href="https://carto.com/attributions">CARTO</a>';
+const tileURL = () => 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+const ATTR = '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
 function initMap() {
   if (map) { setTimeout(() => map.invalidateSize(), 60); if (follow && live.fix) map.setView([live.fix.lat, live.fix.lon], map.getZoom(), { animate: false }); return; }
   if (!window.L) { toast('Karte konnte nicht geladen werden'); return; }
   map = L.map('map', { zoomControl: false, attributionControl: true }).setView(live.fix ? [live.fix.lat, live.fix.lon] : [48.2082, 16.3738], live.fix ? 16 : 12);
   map.attributionControl.setPrefix(false);
-  tileL = L.tileLayer(tileURL(), { subdomains: 'abcd', maxZoom: 20, attribution: ATTR }).addTo(map);
+  tileL = L.tileLayer(tileURL(), { maxZoom: 19, attribution: ATTR, crossOrigin: true }).addTo(map);
   routeL = L.polyline(trip ? trip.pts.map(p => [p[1], p[2]]) : [], { color: cssVar('--accent'), weight: 5, opacity: .95, lineCap: 'round', lineJoin: 'round' }).addTo(map);
   accC = L.circle([0, 0], { radius: 1, stroke: false, fillColor: cssVar('--accent'), fillOpacity: .14, interactive: false });
   posM = L.marker([0, 0], { icon: L.divIcon({ className: '', html: '<div class="pos nohead"><b></b><i></i></div>', iconSize: [30, 30], iconAnchor: [15, 15] }), interactive: false, keyboard: false });
@@ -736,7 +736,7 @@ async function openTrip(id) {
   setTimeout(() => {
     if (!window.L || !$('#dmap')) return;
     dm = L.map($('#dmap'), { zoomControl: false, attributionControl: true }); dm.attributionControl.setPrefix(false);
-    L.tileLayer(tileURL(), { subdomains: 'abcd', maxZoom: 20, attribution: ATTR }).addTo(dm);
+    L.tileLayer(tileURL(), { maxZoom: 19, attribution: ATTR, crossOrigin: true }).addTo(dm);
     if (ll.length) {
       line = L.polyline(ll, { color: cssVar('--accent'), weight: 4, opacity: .55 }).addTo(dm);
       { let seg = []; const flush = () => { if (seg.length > 1) L.polyline(seg, { color: cssVar('--ink-2'), weight: 3, opacity: .95, dashArray: '1 7', lineCap: 'round' }).addTo(dm); seg = []; }; pts.forEach(q => { if (q[6]) seg.push([q[1], q[2]]); else flush(); }); flush(); }
