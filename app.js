@@ -807,7 +807,7 @@ function confirmCams(ok) {
 let curTheme = '';
 function applyTheme() {
   let th = S.theme; if (th === 'weiss' && S.autoNight && isNight()) th = 'schwarz';
-  if (th !== curTheme) { [...document.body.classList].filter(c => c.startsWith('theme-')).forEach(c => document.body.classList.remove(c)); document.body.classList.add('theme-' + th); curTheme = th;
+  if (th !== curTheme) { for (const el of [document.body, document.documentElement]) { [...el.classList].filter(c => c.startsWith('theme-')).forEach(c => el.classList.remove(c)); el.classList.add('theme-' + th); } curTheme = th;
     $('meta[name=theme-color]').setAttribute('content', cssVar('--ti-c')); restyleMap(); }
   document.body.classList.toggle('hand-left', S.hand === 'links');
 }

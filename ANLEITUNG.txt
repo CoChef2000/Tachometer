@@ -1,8 +1,17 @@
 TEMPO – GPS-Tachometer
 ======================
 
-Alle Dateien liegen ohne Unterordner nebeneinander, damit sie sich am
-iPhone auf einmal zu GitHub hochladen lassen.
+So kommt Tempo auf dein iPhone (einmalig, ca. 3 Minuten):
+
+1. Am Computer app.netlify.com/drop öffnen und ein kostenloses Konto anlegen
+   (ohne Konto wird die Seite nach einer Stunde gelöscht).
+2. Die Datei Tempo.zip auf die Fläche ziehen. Netlify zeigt danach einen Link,
+   z. B. https://irgendwas.netlify.app – den Namen kannst du in den
+   Projekteinstellungen ändern.
+3. Den Link am iPhone in Safari öffnen.
+4. Unten auf Teilen tippen, dann „Zum Home-Bildschirm“.
+5. Tempo vom Home-Bildschirm starten, „Los geht's“ tippen und Standort
+   sowie Bewegung erlauben.
 
 Tipps
 - Profil oben links wählen (Auto, Motorrad, Rad, Ski, Laufen, Boot).
