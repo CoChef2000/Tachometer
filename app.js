@@ -11,7 +11,7 @@ const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const params = new URLSearchParams(location.search);
-const VERSION = '1.3';
+const VERSION = '1.4';
 
 /* ---------- Profile & Einheiten ---------- */
 const PROFILES = {
@@ -239,7 +239,7 @@ function onPos(p) {
   setGps(f.acc <= 15 ? 'good' : f.acc <= 40 ? 'weak' : 'bad', f.acc <= 40 ? `GPS ±${Math.round(f.acc)} m` : 'Schwach');
   kick();
   if (trip && trip.status === 'rec') recordFix(f);
-  Limits.onFix(f); Cams.onFix(f); Zero.onFix(f);
+  Limits.onFix(f); Cams.onFix(f); Zero.onFix(f); Lifts.onFix(f);
   updateMeta(); mapOnFix(f); warnCheck();
   if (!wxCache && f.acc < 200) loadWeather(true);
 }
@@ -268,11 +268,12 @@ function updateMeta() {
 
 /* ---------- Aufzeichnung ---------- */
 let trip = null;
-const newStats = () => ({ dist: 0, moving: 0, max: 0, up: 0, down: 0, runs: 0, runVert: 0, runList: [], buf: [], prev: null, altS: null, altRef: null, phase: 'up', peak: null, low: null, runTop: null, runMax: 0, lastPt: 0 });
+const newStats = () => ({ dist: 0, moving: 0, max: 0, up: 0, down: 0, runs: 0, runVert: 0, runList: [], buf: [], prev: null, altS: null, altRef: null, phase: 'up', peak: null, low: null, runTop: null, runMax: 0, lastPt: 0, lift: false, liftSrc: null, liftStart: 0, lifts: 0, lDist: 0, lMov: 0, lUp: 0, log: [] });
 function startTrip() {
   unlockAudio();
   trip = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), profile: S.profile, start: Date.now(), status: 'rec', paused: 0, pauseAt: null, pts: [], st: newStats() };
   if (routeL) routeL.setLatLngs([]);
+  Lifts.reset();
   persistTrip(); renderCtrl(); renderTiles(); wake(); beep('ok');
   toast(`${PROF().noun} wird aufgezeichnet`);
 }
@@ -280,36 +281,43 @@ function pauseTrip() { if (!trip) return; trip.status = 'pause'; trip.pauseAt = 
 function resumeTrip() { if (!trip) return; trip.paused += Date.now() - (trip.pauseAt || Date.now()); trip.pauseAt = null; trip.status = 'rec'; persistTrip(); renderCtrl(); unlockAudio(); }
 const elapsed = t => (t.pauseAt || Date.now()) - t.start - t.paused;
 function recordFix(f) {
-  const st = trip.st, P = PROF(trip.profile);
+  const st = trip.st, P = PROF(trip.profile), ski = trip.profile === 'ski';
   if (f.acc > 50) return;
   const v = f.spd || 0;
   const altOk = f.alt != null && (f.altAcc == null || f.altAcc <= 25);
   if (altOk) st.altS = st.altS == null ? f.alt : st.altS + (f.alt - st.altS) * .35;
+  if (ski) Lifts.update(f, st);
+  const lift = ski && st.lift;
+  const c = { t: f.t, dist: 0, mov: 0, up: 0, down: 0, lift: false };
   const p = st.prev;
   if (p) {
     const dt = (f.t - p.t) / 1000; if (dt <= 0) return;
     const d = hav(p, f), moving = v >= P.minMove;
-    if (dt <= 30) { if (moving) { st.dist += d; st.moving += dt; } }
-    else if (d > 50 && d / dt < P.max / 3.6 * 1.3) { st.dist += d; st.moving += dt; } // Lücke (z. B. Tunnel)
-    // Höchsttempo erst nach drei stimmigen Messungen
-    if (f.acc <= 25 && dt <= 3) {
+    if (dt <= 30) { if (moving) { c.dist = d; c.mov = dt; } }
+    else if (d > 50 && d / dt < P.max / 3.6 * 1.3) { c.dist = d; c.mov = dt; } // Lücke (z. B. Tunnel)
+    // Höchsttempo erst nach drei stimmigen Messungen, nie im Lift
+    if (f.acc <= 25 && dt <= 3 && !lift) {
       st.buf.push(v); if (st.buf.length > 3) st.buf.shift();
       if (st.buf.length === 3 && Math.abs(st.buf[2] - st.buf[1]) / dt <= P.accMax && Math.abs(st.buf[1] - st.buf[0]) / dt <= P.accMax) {
-        const c = Math.min(...st.buf); if (c > st.max) st.max = c; if (st.phase === 'down' && c > st.runMax) st.runMax = c;
+        const m = Math.min(...st.buf); if (m > st.max) st.max = m; if (st.phase === 'down' && m > st.runMax) st.runMax = m;
       }
     } else st.buf = [];
   }
   if (altOk) {
     const a = st.altS;
     if (st.altRef == null) st.altRef = a;
-    else if (a - st.altRef >= 4) { st.up += a - st.altRef; st.altRef = a; }
-    else if (st.altRef - a >= 4) { st.down += st.altRef - a; st.altRef = a; }
+    else if (a - st.altRef >= 4) { c.up = a - st.altRef; st.altRef = a; }
+    else if (st.altRef - a >= 4) { c.down = st.altRef - a; st.altRef = a; }
     if (st.peak == null) st.peak = a;
-    if (st.phase !== 'down') { if (a > st.peak) st.peak = a; if (st.peak - a >= 25) { st.phase = 'down'; st.runTop = st.peak; st.low = a; st.runMax = 0; } }
+    if (lift) { st.phase = 'up'; st.peak = a; }
+    else if (st.phase !== 'down') { if (a > st.peak) st.peak = a; if (st.peak - a >= 25) { st.phase = 'down'; st.runTop = st.peak; st.low = a; st.runMax = 0; } }
     else { if (a < st.low) st.low = a; if (a - st.low >= 25) { endRun(); st.phase = 'up'; st.peak = a; } }
   }
+  if (lift) { c.lift = true; st.lDist += c.dist; st.lMov += c.mov; st.lUp += c.up; }
+  else { st.dist += c.dist; st.moving += c.mov; st.up += c.up; st.down += c.down; }
+  if (ski) { st.log.push(c); while (st.log.length > 1 && f.t - st.log[0].t > 900000) st.log.shift(); }
   if (!st.lastPt || f.t - st.lastPt >= 900) {
-    trip.pts.push([f.t, +f.lat.toFixed(6), +f.lon.toFixed(6), f.alt == null ? null : Math.round(f.alt * 10) / 10, Math.round(v * 100) / 100, Math.round(f.acc)]);
+    trip.pts.push([f.t, +f.lat.toFixed(6), +f.lon.toFixed(6), f.alt == null ? null : Math.round(f.alt * 10) / 10, Math.round(v * 100) / 100, Math.round(f.acc), lift ? 1 : 0]);
     st.lastPt = f.t; if (routeL) routeL.addLatLng([f.lat, f.lon]);
   }
   st.prev = { t: f.t, lat: f.lat, lon: f.lon };
@@ -319,10 +327,78 @@ function endRun() {
   st.runList.push({ top: Math.round(st.runTop), low: Math.round(st.low), max: st.runMax, t: Date.now() });
   if (trip.profile === 'ski') say(`Abfahrt ${st.runs}. Höchsttempo ${fSpd(st.runMax)} ${U().say}.`);
 }
+
+/* ---------- Lifterkennung (Ski) ----------
+   1) Karte: Lifte aus OpenStreetMap (aerialway), auch offline aus dem Zwischenspeicher.
+      Wer mindestens 8 s auf einer Liftlinie in Liftrichtung und gleichmäßig unterwegs ist, fährt Lift.
+   2) Höhe und Tempo: stetiger Anstieg bei gleichmäßigem Tempo über 40 s, auch ohne Karte.
+   Sobald ein Lift erkannt ist, werden die Sekunden davor nachträglich aus der Skistatistik genommen. */
+const LIFT_Q = '^(chair_lift|gondola|cable_car|mixed_lift|t-bar|j-bar|platter|rope_tow|drag_lift)$';
+const Lifts = {
+  ways: [], last: null, busy: false, cand: null, win: [],
+  init() { try { const c = JSON.parse(localStorage.getItem('tempo.lifts') || 'null'); if (c && c.ways) { this.ways = c.ways.map(g => ({ geom: g.map(q => ({ lat: q[0], lon: q[1] })) })); this.last = c.at; } } catch (e) {} },
+  reset() { this.cand = null; this.win = []; },
+  async onFix(f) {
+    if (S.profile !== 'ski' || Demo.on || this.busy || f.acc > 60) return;
+    if (this.last && hav(this.last, f) < 2000) return;
+    this.busy = true;
+    try {
+      const j = await overpass(`[out:json][timeout:20];way(around:4000,${f.lat.toFixed(5)},${f.lon.toFixed(5)})[aerialway~"${LIFT_Q}"];out geom;`);
+      const ways = (j.elements || []).filter(w => w.geometry && w.geometry.length > 1).map(w => ({ geom: w.geometry.map(q => ({ lat: q.lat, lon: q.lon })) }));
+      this.ways = ways; this.last = { lat: f.lat, lon: f.lon };
+      try { localStorage.setItem('tempo.lifts', JSON.stringify({ at: this.last, ways: ways.map(w => w.geom.map(q => [+q.lat.toFixed(5), +q.lon.toFixed(5)])) })); } catch (e) {}
+    } catch (e) { this.last = { lat: f.lat, lon: f.lon }; setTimeout(() => { if (this.last && this.last.lat === f.lat) this.last = null; }, 60000); }
+    this.busy = false;
+  },
+  onLine(f) {
+    if (!this.ways.length || f.hdg == null) return false;
+    const lim = Math.max(22, Math.min(40, f.acc * 1.3));
+    for (const w of this.ways) { const n = nearestOnWay(f, w.geom); if (n.d <= lim && angDiff180(n.b, f.hdg) <= 35) return true; }
+    return false;
+  },
+  plausible(c) {
+    const s = c.s, m = s.reduce((x, y) => x + y.v, 0) / s.length; if (m < 1.5 || m > 9) return false;
+    const sd = Math.sqrt(s.reduce((x, y) => x + (y.v - m) ** 2, 0) / s.length), cv = sd / m;
+    const a0 = s[0].a, a1 = s[s.length - 1].a, dA = a0 == null || a1 == null ? 0 : a1 - a0;
+    return dA >= -2 ? cv < .6 : (cv < .2 && m <= 7); // bergab nur, wenn so gleichmäßig wie eine Gondel
+  },
+  update(f, st) {
+    const v = f.spd || 0;
+    if (v >= 1.5 && v <= 11 && this.onLine(f)) {
+      if (!this.cand) this.cand = { t: f.t, s: [] };
+      this.cand.last = f.t; this.cand.s.push({ v, a: st.altS });
+      if (!st.lift && f.t - this.cand.t >= 8000 && this.plausible(this.cand)) this.begin(st, 'map', this.cand.t);
+    } else if (this.cand && f.t - this.cand.last > 6000) {
+      this.cand = null; if (st.lift && st.liftSrc === 'map') this.end(st, f.t);
+    }
+    if (st.lift && st.liftSrc === 'map' && v > 9) this.end(st, f.t);
+    if (st.altS == null) return;
+    const w = this.win; w.push({ t: f.t, a: st.altS, lat: f.lat, lon: f.lon, v }); while (f.t - w[0].t > 60000) w.shift();
+    if (!st.lift) {
+      if (w.length >= 10 && f.t - w[0].t >= 40000) {
+        const m = w.reduce((x, y) => x + y.v, 0) / w.length, sd = Math.sqrt(w.reduce((x, y) => x + (y.v - m) ** 2, 0) / w.length);
+        let path = 0; for (let i = 1; i < w.length; i++) path += hav(w[i - 1], w[i]);
+        const disp = hav(w[0], w[w.length - 1]), dA = w[w.length - 1].a - w[0].a;
+        if (dA >= 18 && m >= 1.8 && m <= 9 && sd / m < .4 && path > 0 && disp / path >= .85) this.begin(st, 'alt', w[0].t);
+      }
+    } else if (st.liftSrc === 'alt') {
+      const r = w.filter(x => f.t - x.t <= 25000);
+      if (v > 9 || (r.length > 5 && f.t - r[0].t >= 15000 && st.altS - r[0].a < 2)) this.end(st, f.t);
+    }
+  },
+  begin(st, src, since) { st.lift = true; st.liftSrc = src; st.liftStart = since; this.reclass(st, since); },
+  end(st, t) { st.lift = false; if (st.liftStart && t - st.liftStart >= 60000) st.lifts++; this.win = []; this.cand = null; },
+  reclass(st, since) {
+    for (const c of st.log) if (c.t >= since && !c.lift) { st.dist -= c.dist; st.moving -= c.mov; st.up -= c.up; st.down -= c.down; st.lDist += c.dist; st.lMov += c.mov; st.lUp += c.up; c.lift = true; }
+    if (typeof trip !== 'undefined' && trip) for (let i = trip.pts.length - 1; i >= 0 && trip.pts[i][0] >= since; i--) trip.pts[i][6] = 1;
+  },
+};
+Lifts.init();
 function persistTrip() { try { if (trip) { trip.savedAt = Date.now(); localStorage.setItem('tempo.cur', JSON.stringify(trip)); } else localStorage.removeItem('tempo.cur'); } catch (e) {} }
 async function stopTrip() {
   if (!trip) return;
   const t = trip, st = t.st;
+  if (st.lift) Lifts.end(st, Date.now());
   if (t.status === 'rec') { t.pauseAt = Date.now(); }
   if (st.phase === 'down' && st.runTop - st.low >= 25) { st.runs++; st.runVert += st.runTop - st.low; st.runList.push({ top: Math.round(st.runTop), low: Math.round(st.low), max: st.runMax }); }
   trip = null; persistTrip(); renderCtrl(); renderTiles(); release();
@@ -330,7 +406,7 @@ async function stopTrip() {
   const last = t.pts[t.pts.length - 1], first = t.pts[0];
   const sum = { id: t.id, profile: t.profile, name: `${PROF(t.profile).noun} am ${new Date(t.start).toLocaleDateString('de-AT', { day: 'numeric', month: 'long' })}`,
     start: t.start, end: last[0], dur: elapsed(t) / 1000, moving: st.moving, dist: st.dist, max: st.max, avg: st.moving > 0 ? st.dist / st.moving : 0,
-    up: st.up, down: st.down, runs: st.runs, runVert: st.runVert, runList: st.runList, a: [first[1], first[2]], b: [last[1], last[2]], n: t.pts.length };
+    up: st.up, down: st.down, runs: st.runs, runVert: st.runVert, runList: st.runList, lifts: st.lifts, liftDist: st.lDist, liftTime: st.lMov, liftUp: st.lUp, a: [first[1], first[2]], b: [last[1], last[2]], n: t.pts.length };
   try { await DB.put('tracks', { id: t.id, pts: t.pts }); await DB.put('trips', sum); } catch (e) { toast('Speichern fehlgeschlagen'); return; }
   tripsCache = null; beep('ok');
   if (S.autoPark && (t.profile === 'auto' || t.profile === 'moto')) { S.parking = { lat: last[1], lon: last[2], t: Date.now() }; save(); updateParkMarker(); }
@@ -487,10 +563,10 @@ const TILES = {
 };
 function renderTiles() {
   const P = PROF(), st = trip ? trip.st : newStats(), uk = unitKey();
-  const lbl = k => k === 'time' && (S.profile === 'ski' || S.profile === 'lauf') ? 'Zeit in Bewegung' : TILES[k].l;
+  const lbl = k => k === 'time' && (S.profile === 'ski' || S.profile === 'lauf') ? 'Zeit in Bewegung' : k === 'dist' && S.profile === 'ski' ? 'Skistrecke' : TILES[k].l;
   const html = P.tiles.map(k => `<div class="tile glass"><div class="l">${lbl(k)}</div><div class="v">${TILES[k].v(st, uk)}</div></div>`).join('');
   const el = $('#tiles'); if (el._h !== html) { el.innerHTML = html; el._h = html; }
-  $('#g-sub').textContent = trip ? (trip.status === 'pause' ? 'Pausiert' : `● ${fDur(elapsed(trip) / 1000).join(' ')}`) : '';
+  $('#g-sub').textContent = trip ? (trip.status === 'pause' ? 'Pausiert' : `● ${fDur(elapsed(trip) / 1000).join(' ')}${trip.st.lift ? ' · Im Lift' : ''}`) : '';
   if (trip) $('#map-rec-t').textContent = `${fDist(trip.st.dist).join(' ')} · ${fDur(elapsed(trip) / 1000).join(' ')}`;
 }
 function cycleUnit() {
@@ -622,10 +698,10 @@ async function openTrip(id) {
   let pts = []; try { pts = ((await DB.get('tracks', id)) || {}).pts || []; } catch (e) {}
   const uk = S.units[t.profile] || 'kmh', su = uk === 'pace' ? 'kmh' : uk, P = PROF(t.profile);
   const st = (l, v) => `<div class="st glass"><div class="l">${l}</div><div class="v">${v}</div></div>`;
-  let stats = st('Strecke', vu(fDist(t.dist, uk))) + st(t.profile === 'ski' || t.profile === 'lauf' ? 'In Bewegung' : 'Fahrzeit', vu(fDur(t.moving))) + st('Gesamtzeit', vu(fDur(t.dur)))
-    + st('Maximum', vu(fSpdU(t.max, su))) + (uk === 'pace' ? st('Pace Ø', vu([fSpd(t.avg, 'pace'), '/km'])) : st('Schnitt', vu(fSpdU(t.avg, su)))) + st('Standzeit', vu(fDur(Math.max(0, t.dur - t.moving))))
-    + st('Höhenmeter', vu(fAlt(t.up, uk))) + st('Tiefenmeter', vu(fAlt(t.down, uk)));
-  if (t.profile === 'ski') stats += st('Abfahrten', nf(t.runs));
+  let stats = st(t.profile === 'ski' ? 'Skistrecke' : 'Strecke', vu(fDist(t.dist, uk))) + st(t.profile === 'ski' || t.profile === 'lauf' ? 'In Bewegung' : 'Fahrzeit', vu(fDur(t.moving))) + st('Gesamtzeit', vu(fDur(t.dur)))
+    + st('Maximum', vu(fSpdU(t.max, su))) + (uk === 'pace' ? st('Pace Ø', vu([fSpd(t.avg, 'pace'), '/km'])) : st('Schnitt', vu(fSpdU(t.avg, su)))) + st('Standzeit', vu(fDur(Math.max(0, t.dur - t.moving - (t.liftTime || 0)))))
+    + st(t.profile === 'ski' ? 'Eigener Aufstieg' : 'Höhenmeter', vu(fAlt(t.up, uk))) + st('Tiefenmeter', vu(fAlt(t.down, uk)));
+  if (t.profile === 'ski') stats += st('Abfahrten', nf(t.runs)) + st('Lifte', nf(t.lifts || 0)) + st('Im Lift', vu(fDur(t.liftTime || 0))) + st('Lift aufwärts', vu(fAlt(t.liftUp || 0, uk)));
   else if (P.fuel) { const c = t.dist / 1000 * S.fuelUse / 100 * S.fuelPrice; stats += st('Spritkosten', vu(['≈ ' + nf(c, 2), '€'])); }
   else stats += st('Start', fTime(t.start));
   let runs = '';
@@ -645,6 +721,7 @@ async function openTrip(id) {
     L.tileLayer(tileURL(), { subdomains: 'abcd', maxZoom: 20, attribution: ATTR }).addTo(dm);
     if (ll.length) {
       line = L.polyline(ll, { color: cssVar('--accent'), weight: 4, opacity: .55 }).addTo(dm);
+      { let seg = []; const flush = () => { if (seg.length > 1) L.polyline(seg, { color: cssVar('--ink-2'), weight: 3, opacity: .95, dashArray: '1 7', lineCap: 'round' }).addTo(dm); seg = []; }; pts.forEach(q => { if (q[6]) seg.push([q[1], q[2]]); else flush(); }); flush(); }
       prog = L.polyline([], { color: cssVar('--accent'), weight: 5, opacity: 1 }).addTo(dm);
       L.marker(ll[0], { icon: L.divIcon({ className: '', html: '<div class="pin s"></div>', iconSize: [16, 16], iconAnchor: [8, 8] }) }).addTo(dm);
       L.marker(ll[ll.length - 1], { icon: L.divIcon({ className: '', html: '<div class="pin e"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }) }).addTo(dm);
@@ -1099,5 +1176,5 @@ if (params.get('demo')) { if (PROFILES[params.get('demo')]) { S.profile = params
 else if (!S.welcomed) setTimeout(welcome, 400); else { startGPS(); attachSensors(); }
 if (params.get('view')) showView(params.get('view'));
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
-window.__tempo = { S, live, get trip() { return trip; }, startTrip, stopTrip, showView, openTrip, allTrips, openSettings, Demo, enterHud, enterPocket, openProfiles, openRecords, openCompass, openG, openZero, openParking, openWeather };
+window.__tempo = { Lifts, newStats, S, live, get trip() { return trip; }, startTrip, stopTrip, showView, openTrip, allTrips, openSettings, Demo, enterHud, enterPocket, openProfiles, openRecords, openCompass, openG, openZero, openParking, openWeather };
 })();
