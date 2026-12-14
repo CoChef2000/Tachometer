@@ -230,7 +230,7 @@ body.calm .tabbar{opacity:0;transform:translateY(30px);pointer-events:none}
 .empty .i{width:40px;height:40px;color:var(--ink-3);margin-bottom:8px}
 
 /* Mehr */
-.tgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.tgrid{gap:10px}
 .tool{border-radius:24px;padding:16px;min-height:96px;display:flex;flex-direction:column;justify-content:space-between;align-items:flex-start;text-align:left}
 .tool .i{width:26px;height:26px;color:var(--accent)}
 .tool .tn{font-size:15px;font-weight:500}
@@ -267,7 +267,7 @@ body.calm .tabbar{opacity:0;transform:translateY(30px);pointer-events:none}
 .stepper{display:flex;align-items:center;gap:6px}
 .stepper button{width:34px;height:34px;border-radius:17px;background:var(--track);font-size:20px;line-height:1}
 .stepper span{min-width:76px;text-align:center;font-size:15px}
-.themes{display:grid;grid-template-columns:repeat(5,1fr);gap:16px 4px;padding:4px 2px 2px}
+.themes{gap:14px 0}
 .th{display:flex;flex-direction:column;align-items:center;gap:7px;font-size:11px;letter-spacing:.01em;color:var(--ink-3)}
 .th i{width:40px;height:40px;border-radius:20px;display:block;position:relative;background:radial-gradient(circle at 32% 28%,color-mix(in srgb,var(--c) 55%,#fff 45%),var(--c) 55%,color-mix(in srgb,var(--c) 80%,#000 20%));box-shadow:0 4px 10px -5px rgba(0,0,0,.7),inset 0 0 0 1px rgba(255,255,255,.14);transition:box-shadow .25s,transform .25s}
 .th i::after{content:"";position:absolute;right:3px;bottom:3px;width:10px;height:10px;border-radius:5px;background:var(--dot);box-shadow:0 0 0 1.5px rgba(0,0,0,.35)}
@@ -281,7 +281,7 @@ body.calm .tabbar{opacity:0;transform:translateY(30px);pointer-events:none}
 /* Detail */
 .dmap{height:230px;border-radius:24px;overflow:hidden;position:relative;margin-bottom:12px;box-shadow:inset 0 0 0 1px var(--hair)}
 .dmap .leaflet-control-attribution{border-radius:8px 0 0 0}
-.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.stats{gap:8px}
 .st{border-radius:18px;padding:10px 12px;min-width:0}
 .st .l{font-size:11.5px;color:var(--ink-2)}
 .st .v{font-size:19px;font-weight:400;margin-top:2px;white-space:nowrap;font-variant-numeric:tabular-nums}
@@ -371,7 +371,7 @@ body.calm .tabbar{opacity:0;transform:translateY(30px);pointer-events:none}
 .fun .i{width:17px;height:17px;color:var(--accent);flex:none}
 .maxpin{position:absolute;transform:translate(-50%,calc(-100% - 8px));white-space:nowrap;font:600 12px/1 var(--font);padding:6px 9px;border-radius:10px;color:var(--on-accent);background:linear-gradient(180deg,var(--accent-hi),var(--accent));box-shadow:0 4px 10px rgba(0,0,0,.45)}
 .maxpin::after{content:"";position:absolute;left:50%;bottom:-5px;margin-left:-5px;border:5px solid transparent;border-bottom:0;border-top-color:var(--accent)}
-.badges{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.badges{gap:8px}
 .badge{border-radius:18px;padding:12px 8px 11px;display:flex;flex-direction:column;align-items:center;text-align:center;gap:4px;opacity:.42;filter:grayscale(1)}
 .badge.ok{opacity:1;filter:none}
 .badge .i{width:24px;height:24px;color:var(--accent);margin-bottom:2px}
@@ -410,3 +410,37 @@ body.calm .tabbar{opacity:0;transform:translateY(30px);pointer-events:none}
 .th.more i.cluster b{position:absolute;width:15px;height:15px;border-radius:8px;box-shadow:0 0 0 1.5px var(--face-1,#222)}
 .th.more i.cluster b:nth-child(1){left:6px;top:6px}.th.more i.cluster b:nth-child(2){right:6px;top:6px;left:auto}.th.more i.cluster b:nth-child(3){left:6px;bottom:6px;top:auto}.th.more i.cluster b:nth-child(4){right:6px;bottom:6px;left:auto;top:auto}
 .th.more.on i.cluster{box-shadow:0 0 0 2px var(--sheet,#000),0 0 0 3.5px var(--accent)}
+
+.tile .v,.tile .l,#g-sub{transition:color .5s}
+.tile.dim .v,.tile.dim .l{color:var(--ink-3)}
+#g-sub.dim{color:var(--ink-3)}
+
+/* Zwei Reihen, seitlich wischen */
+.swipe2{--cols:3.3;--g:8px;display:grid;grid-auto-flow:column;grid-template-rows:repeat(2,auto);grid-auto-columns:calc((100% - (var(--cols) - 1) * var(--g)) / var(--cols));column-gap:var(--g);row-gap:var(--g);overflow-x:auto;overflow-y:hidden;scroll-snap-type:x proximity;scroll-padding:0 2px;-webkit-overflow-scrolling:touch;scrollbar-width:none;overscroll-behavior-x:contain;margin:0 -16px;padding:4px 16px 6px;-webkit-mask-image:linear-gradient(90deg,transparent 0,#000 16px,#000 calc(100% - 16px),transparent 100%);mask-image:linear-gradient(90deg,transparent 0,#000 16px,#000 calc(100% - 16px),transparent 100%)}
+.swipe2::-webkit-scrollbar{display:none}
+.swipe2>*{scroll-snap-align:start;min-width:0}
+.swipe2:not(.can-l):not(.can-r){-webkit-mask-image:none;mask-image:none}
+.swipe2:not(.can-l){-webkit-mask-image:linear-gradient(90deg,#000 0,#000 calc(100% - 22px),transparent 100%);mask-image:linear-gradient(90deg,#000 0,#000 calc(100% - 22px),transparent 100%)}
+.swipe2:not(.can-r){-webkit-mask-image:linear-gradient(90deg,transparent 0,#000 22px,#000 100%);mask-image:linear-gradient(90deg,transparent 0,#000 22px,#000 100%)}
+.swipe2:not(.can-l):not(.can-r){-webkit-mask-image:none;mask-image:none}
+.swipe2.themes{--g:6px;row-gap:16px;padding-top:6px}
+.swipe2.tgrid{--g:10px}
+.swipe2.tgrid .tool{height:100%}
+.bsec{margin-top:14px}
+
+/* Weiche Übergänge überall */
+html.tx *,html.tx *::before,html.tx *::after{transition:background-color .6s var(--ease),color .6s var(--ease),border-color .6s var(--ease),box-shadow .6s var(--ease),fill .6s var(--ease),stroke .6s var(--ease),opacity .4s var(--ease)!important}
+.th i{transition:transform .35s var(--ease),box-shadow .45s var(--ease)}
+.th.on i{transform:scale(1.08)}
+.th{transition:color .4s var(--ease)}
+@keyframes rin{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.sh-body>*,.view.active>*{animation:rin .5s var(--ease) both}
+.sh-body>*:nth-child(2),.view.active>*:nth-child(2){animation-delay:.04s}
+.sh-body>*:nth-child(3),.view.active>*:nth-child(3){animation-delay:.08s}
+.sh-body>*:nth-child(4),.view.active>*:nth-child(4){animation-delay:.12s}
+.sh-body>*:nth-child(n+5),.view.active>*:nth-child(n+5){animation-delay:.16s}
+.swipe2>*{animation:rin .5s var(--ease) both}
+.swipe2>*:nth-child(odd){animation-delay:.03s}.swipe2>*:nth-child(even){animation-delay:.07s}
+.seg button,.switch,.switch i,.row,.tool,.badge,.st,.press{transition:background-color .35s var(--ease),color .35s var(--ease),transform .35s var(--ease),box-shadow .35s var(--ease),opacity .35s var(--ease)}
+#ctrl>*{animation:rin .4s var(--ease) both}
+@media (prefers-reduced-motion:reduce){*{animation-duration:.01s!important;transition-duration:.01s!important}}
