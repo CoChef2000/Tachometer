@@ -11,7 +11,7 @@ const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const params = new URLSearchParams(location.search);
-const VERSION = '3.2';
+const VERSION = '3.3';
 
 /* ---------- Profile & Einheiten ---------- */
 const PROFILES = {
@@ -32,7 +32,10 @@ const UNITS = {
 const THEMES = [
   ['natur', 'Natur', '#4a4640', '#d6bd8e'], ['schwarz', 'Schwarz', '#1f1f22', '#c9ced6'], ['weiss', 'Weiß', '#e4e1da', '#9a7a45'],
   ['wueste', 'Wüste', '#5c4f43', '#e4c08b'], ['blau', 'Blau', '#323d49', '#a9cbed'],
+  ['smaragd', 'Smaragd', '#2f4a40', '#a5d6bc'], ['bordeaux', 'Bordeaux', '#4a2c34', '#e3adaa'], ['kupfer', 'Kupfer', '#4e3a30', '#e6935f'],
+  ['indigo', 'Indigo', '#38355a', '#bdb2f0'], ['eis', 'Eis', '#dde6ee', '#3f6f96'],
 ];
+const LIGHT = ['weiss', 'eis'];
 
 /* ---------- Einstellungen ---------- */
 const DEF = {
@@ -634,7 +637,7 @@ function setCalm(on) { if (on === calm) return; calm = on; document.body.classLi
 
 /* ---------- Karte ---------- */
 let map = null, tileL, posM, accC, routeL, parkM, follow = true;
-const lightTheme = () => document.body.classList.contains('theme-weiss');
+const lightTheme = () => LIGHT.some(k => document.body.classList.contains('theme-' + k));
 const STYLE = 'https://tiles.openfreemap.org/styles/liberty';
 /* Kartenstil: helle Positron-Karte; für dunkle Designs werden alle Farben des Stils selbst abgedunkelt (zuverlässiger als ein Filter) */
 let styleRaw = null;
@@ -926,7 +929,7 @@ const SETTINGS = {
    <div class="field-l">Anzeige</div>${seg('style', [['zeiger', 'Zeiger'], ['digital', 'Digital']], S.style)}
    <div class="field-l">Bedienseite im Querformat</div>${seg('hand', [['rechts', 'Rechts'], ['links', 'Links']], S.hand)}
    <div class="field-l">Bildschirm anlassen</div>${seg('keepAwake', [['immer', 'Immer'], ['fahrt', 'Bei Aufzeichnung'], ['nie', 'Nie']], S.keepAwake)}
-   <div class="list glass" style="margin-top:14px">${swRow('autoNight', 'Weißtitan nachts dunkel', 'Ab Sonnenuntergang Schwarztitan')}</div>
+   <div class="list glass" style="margin-top:14px">${swRow('autoNight', 'Helle Designs nachts dunkel', 'Ab Sonnenuntergang Schwarztitan')}</div>
    <p class="note">Wischen über den Tacho wechselt ebenfalls zwischen Zeiger und Digital.</p>`,
   units: () => { const p = S.profile, opts = p === 'lauf' ? [['pace', 'min/km'], ['kmh', 'km/h'], ['mph', 'mph']] : [['kmh', 'km/h'], ['mph', 'mph'], ['kn', 'kn']];
     const su = spdUnit(), base = Math.round(PROF().max * su.f / 3.6), sc = [['auto', 'Auto']].concat([.5, 1, 1.5, 2].map(k => { const v = stepFor(base * k)[0], m = Math.ceil(base * k / v) * v; return [m, nf(m)]; }));
@@ -994,7 +997,7 @@ function confirmCams(ok) {
 /* ---------- Design anwenden ---------- */
 let curTheme = '';
 function applyTheme() {
-  let th = S.theme; if (th === 'weiss' && S.autoNight && isNight()) th = 'schwarz';
+  let th = S.theme; if (LIGHT.includes(th) && S.autoNight && isNight()) th = 'schwarz';
   if (th !== curTheme) { for (const el of [document.body, document.documentElement]) { [...el.classList].filter(c => c.startsWith('theme-')).forEach(c => el.classList.remove(c)); el.classList.add('theme-' + th); } curTheme = th;
     $('meta[name=theme-color]').setAttribute('content', cssVar('--ti-c')); restyleMap(); }
   document.body.classList.toggle('hand-left', S.hand === 'links');
