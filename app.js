@@ -11,7 +11,7 @@ const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const params = new URLSearchParams(location.search);
-const VERSION = '3.5';
+const VERSION = '3.6';
 
 /* ---------- Profile & Einheiten ---------- */
 const PROFILES = {
@@ -30,19 +30,18 @@ const UNITS = {
   pace: { f: 3.6, lbl: 'min/km', dist: 'km', df: 1 / 1000, say: 'Kilometer pro Stunde' },
 };
 const THEMES = [
-  ['natur', 'Natur', '#4a4640', '#d6bd8e'], ['schwarz', 'Schwarz', '#1f1f22', '#c9ced6'], ['weiss', 'Weiß', '#e4e1da', '#9a7a45'],
-  ['wueste', 'Wüste', '#5c4f43', '#e4c08b'], ['blau', 'Blau', '#323d49', '#a9cbed'],
-  ['smaragd', 'Smaragd', '#2f4a40', '#a5d6bc'], ['bordeaux', 'Bordeaux', '#4a2c34', '#e3adaa'], ['kupfer', 'Kupfer', '#4e3a30', '#e6935f'],
-  ['indigo', 'Indigo', '#38355a', '#bdb2f0'], ['eis', 'Eis', '#dde6ee', '#3f6f96'],
+  ['natur', 'Natur', '#4a4640', '#d6bd8e'], ['schwarz', 'Schwarz', '#1f1f22', '#c9ced6'], ['weiss', 'Weiß', '#e4e1da', '#9a7a45'], ['blau', 'Blau', '#323d49', '#a9cbed'],
+  ['wueste', 'Wüste', '#5c4f43', '#e4c08b'], ['kupfer', 'Kupfer', '#4e3a30', '#e6935f'], ['bordeaux', 'Bordeaux', '#4a2c34', '#e3adaa'],
+  ['indigo', 'Indigo', '#38355a', '#bdb2f0'], ['smaragd', 'Smaragd', '#2f4a40', '#a5d6bc'], ['eis', 'Eis', '#dde6ee', '#3f6f96'],
 ];
 const LIGHT = ['weiss', 'eis'];
 const THEME_MAIN = ['natur', 'schwarz', 'weiss', 'blau'];
 let themesOpen = false;
-const thBtn = ([k, n, c, a]) => `<button class="th ${S.theme === k ? 'on' : ''}" data-th="${k}"><i style="background:linear-gradient(145deg,${c},#000 140%);--dot:${a}"></i>${n}</button>`;
+const thBtn = ([k, n, c, a]) => `<button class="th ${S.theme === k ? 'on' : ''}" data-th="${k}"><i style="--c:${c};--dot:${a}"></i>${n}</button>`;
 function themesHtml() {
   const main = THEMES.filter(t => THEME_MAIN.includes(t[0])), more = THEMES.filter(t => !THEME_MAIN.includes(t[0]));
   const hid = !themesOpen && more.some(t => t[0] === S.theme);
-  const cl = `<button class="th more ${hid ? 'on' : ''}" data-thmore aria-label="Weitere Designs"><i class="cluster">${more.slice(0, 4).map(([k, n, c, a], j) => `<b style="--p:${j};background:linear-gradient(145deg,${c},#000 150%)"></b>`).join('')}</i>Mehr</button>`;
+  const cl = `<button class="th more ${hid ? 'on' : ''}" data-thmore aria-label="Weitere Designs"><i class="cluster">${[more[1], more[2], more[3], more[4]].map(([k, n, c, a]) => `<b style="background:${a}"></b>`).join('')}</i>Mehr</button>`;
   return `<div class="themes">${main.map(thBtn).join('')}${themesOpen ? more.map(thBtn).join('') : cl}</div>`;
 }
 
