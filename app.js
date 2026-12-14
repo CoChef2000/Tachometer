@@ -11,7 +11,7 @@ const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const params = new URLSearchParams(location.search);
-const VERSION = '3.7';
+const VERSION = '3.8';
 
 /* ---------- Profile & Einheiten ---------- */
 const PROFILES = {
@@ -258,11 +258,21 @@ function openLocHelp() {
 /* Dauerhaftes Tageshöchsttempo (läuft auch ohne gestartete Fahrt, bleibt gespeichert) */
 const dayKey = () => new Date().toISOString().slice(0, 10);
 let maxBuf = [];
+/* Spitzenwert: der mittlere von drei Messungen zählt, wenn beide Nachbarn ihn physikalisch stützen.
+   Ein einzelner Ausreißer nach oben wird auf den Nachbarn plus Toleranz begrenzt statt die echte Spitze abzuschneiden. */
+function peakOf(b, P) {
+  if (b.length < 3) return 0;
+  const [x, y, z] = b, dt1 = Math.max(.3, (y.t - x.t) / 1000), dt2 = Math.max(.3, (z.t - y.t) / 1000);
+  const tol = Math.max(.8, P.accMax * .12), hi = Math.max(x.v, z.v), med = [x.v, y.v, z.v].sort((p, q) => p - q)[1];
+  if (Math.abs(y.v - x.v) / dt1 > P.accMax && Math.abs(y.v - z.v) / dt2 > P.accMax) return med; // unmöglicher Sprung
+  if (y.v > hi + tol) return hi; // einzelner Ausreißer nach oben: ignorieren
+  return y.v;
+}
 function trackMax(f) {
   if (f.acc > 30 || f.calc) { maxBuf = []; return; }
-  maxBuf.push(f.spd); if (maxBuf.length > 3) maxBuf.shift();
-  if (maxBuf.length < 3) return;
-  const m = Math.min(...maxBuf), P = PROF();
+  maxBuf.push({ t: f.t, v: f.spd }); if (maxBuf.length > 3) maxBuf.shift();
+  if (maxBuf.length < 3 || f.t - maxBuf[0].t > 6000) return;
+  const P = PROF(), m = peakOf(maxBuf, P);
   if (m > P.max / 3.6 * 1.3) return;
   const key = dayKey(); if (!S.dayMax || S.dayMax.d !== key) S.dayMax = { d: key, v: 0 };
   if (m > S.dayMax.v) { S.dayMax.v = m; save(); renderTiles(); }
@@ -370,9 +380,9 @@ function recordFix(f) {
     else if (d > 50 && d / dt < P.max / 3.6 * 1.3) { c.dist = d; c.mov = dt; } // Lücke (z. B. Tunnel)
     // Höchsttempo erst nach drei stimmigen Messungen, nie im Lift
     if (f.acc <= 25 && dt <= 3 && !lift) {
-      st.buf.push(v); if (st.buf.length > 3) st.buf.shift();
-      if (st.buf.length === 3 && Math.abs(st.buf[2] - st.buf[1]) / dt <= P.accMax && Math.abs(st.buf[1] - st.buf[0]) / dt <= P.accMax) {
-        const m = Math.min(...st.buf); if (m > st.max) st.max = m; if (st.phase === 'down' && m > st.runMax) st.runMax = m;
+      st.buf.push({ t: f.t, v }); if (st.buf.length > 3) st.buf.shift();
+      if (st.buf.length === 3 && typeof st.buf[0] === 'object') {
+        const m = Math.min(peakOf(st.buf, P), P.max / 3.6 * 1.3); if (m > st.max) st.max = m; if (st.phase === 'down' && m > st.runMax) st.runMax = m;
       }
     } else st.buf = [];
   }
@@ -1172,6 +1182,7 @@ const Zero = {
   idle() { const T = this.test(); return T.k === 'brk' ? 'wait' : live.v < .4 ? 'ready' : 'wait'; },
   onFix(f) {
     if (this.state === 'off') return; const v = f.spd || 0, p = this.prev, T = this.test();
+    if (p && !f.calc) { const dt = Math.max(.3, (f.t - p.t) / 1000); if (Math.abs(v - p.spd) / dt > PROF().accMax * 1.4 && !p.skip) { p.skip = true; return; } }
     const lerp = (a, b, x) => p.t + (f.t - p.t) * clamp((x - a) / ((b - a) || 1), 0, 1);
     if (T.k === 'brk') {
       const V = this.ms(T.from);
