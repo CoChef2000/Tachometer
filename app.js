@@ -11,7 +11,7 @@ const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const params = new URLSearchParams(location.search);
-const VERSION = '3.1';
+const VERSION = '3.2';
 
 /* ---------- Profile & Einheiten ---------- */
 const PROFILES = {
@@ -1514,7 +1514,28 @@ function openCompare(a, pa, b, pb) {
 }
 
 /* ---------- Als Bild teilen ---------- */
+/* Schlichte Karte ohne Schrift für das Teilen-Bild */
+function plainStyle(st) {
+  const o = { ...st, layers: st.layers.filter(l => ['background', 'fill', 'line'].includes(l.type) && !/building|bridge|tunnel|boundary|aeroway|ferry|rail|transit|path|track|pier/i.test(l.id)) };
+  delete o.glyphs; return o;
+}
+async function snapMap(pts, w, h) {
+  if (!window.maplibregl) return null; let div, m;
+  try {
+    const st = plainStyle(noNumbers(await loadStyle())), sty = viaCache(lightTheme() ? st : darkStyle(st));
+    div = document.createElement('div'); div.style.cssText = `position:fixed;left:-${w + 50}px;top:0;width:${w}px;height:${h}px;pointer-events:none`; document.body.append(div);
+    const bd = new maplibregl.LngLatBounds(); pts.forEach(p => bd.extend([p[2], p[1]]));
+    m = new maplibregl.Map({ container: div, style: sty, bounds: bd, fitBoundsOptions: { padding: 40, maxZoom: 16 }, interactive: false, attributionControl: false, preserveDrawingBuffer: true, pixelRatio: 2, fadeDuration: 0 });
+    const ok = await new Promise(r => { const tm = setTimeout(() => r(false), 9000); m.once('idle', () => { clearTimeout(tm); r(true); }); m.once('error', () => {}); });
+    if (!ok && !m.loaded()) throw new Error('timeout');
+    const c = document.createElement('canvas'); c.width = w * 2; c.height = h * 2; c.getContext('2d').drawImage(m.getCanvas(), 0, 0, c.width, c.height);
+    const proj = p => { const q = m.project([p[2], p[1]]); return [q.x, q.y]; }, cache = pts.map(proj);
+    const idx = new Map(pts.map((p, i) => [p, i]));
+    return { canvas: c, project: p => cache[idx.get(p)] || proj(p) };
+  } catch (e) { return null; } finally { setTimeout(() => { try { m && m.remove(); } catch (e) {} div && div.remove(); }, 0); }
+}
 async function shareImage(t, pts) {
+  toast('Bild wird erstellt …', 9000);
   const W = 1080, H = 1350, c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d');
   const bg = cssVar('--ti-c') || '#1b1a18', ink = cssVar('--ink') || '#eee', ink2 = cssVar('--ink-2') || '#aaa', acc = cssVar('--accent') || '#d9b26a', light = lightTheme();
   const g = x.createLinearGradient(0, 0, W, H); g.addColorStop(0, bg); g.addColorStop(1, light ? '#cfcac0' : '#0b0b0a'); x.fillStyle = g; x.fillRect(0, 0, W, H);
@@ -1522,18 +1543,28 @@ async function shareImage(t, pts) {
   x.fillStyle = acc; x.font = F(600, 30); x.fillText(`TEMPO · ${PROF(t.profile).name.toUpperCase()}`, 80, 110);
   x.fillStyle = ink; x.font = F(600, 58); let nm = t.name; while (x.measureText(nm).width > W - 160 && nm.length > 4) nm = nm.slice(0, -2); if (nm !== t.name) nm += '…'; x.fillText(nm, 80, 180);
   x.fillStyle = ink2; x.font = F(400, 32); x.fillText(`${new Date(t.start).toLocaleDateString('de-AT', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })} · ${fTime(t.start)}`, 80, 228);
-  // Strecke
+  // Strecke auf schlichter Umgebungskarte
   const bx = 80, by = 290, bw = W - 160, bh = 560;
-  x.fillStyle = light ? 'rgba(255,255,255,.45)' : 'rgba(255,255,255,.04)'; x.beginPath(); x.roundRect(bx, by, bw, bh, 40); x.fill();
+  x.save(); x.beginPath(); x.roundRect(bx, by, bw, bh, 40); x.clip();
+  x.fillStyle = light ? 'rgba(255,255,255,.45)' : 'rgba(255,255,255,.04)'; x.fillRect(bx, by, bw, bh);
+  let P = null;
   if (pts.length > 1) {
-    const la = pts.map(p => p[1]), lo = pts.map(p => p[2]), k = Math.cos(la[0] * Math.PI / 180);
-    const minX = Math.min(...lo) * k, maxX = Math.max(...lo) * k, minY = Math.min(...la), maxY = Math.max(...la), sc = Math.min((bw - 120) / (maxX - minX || 1e-9), (bh - 120) / (maxY - minY || 1e-9));
-    const ox = bx + bw / 2 - (minX + maxX) / 2 * sc, oy = by + bh / 2 + (minY + maxY) / 2 * sc, P = p => [ox + p[2] * k * sc, oy - p[1] * sc], top = Math.max(t.max, 1);
-    x.lineWidth = 9; x.lineCap = 'round'; x.lineJoin = 'round';
+    const mp = await snapMap(pts, bw / 2, bh / 2);
+    if (mp) { x.globalAlpha = .9; x.drawImage(mp.canvas, bx, by, bw, bh); x.globalAlpha = 1; P = p => { const q = mp.project(p); return [bx + q[0] * 2, by + q[1] * 2]; };
+      const vg = x.createRadialGradient(bx + bw / 2, by + bh / 2, bh * .35, bx + bw / 2, by + bh / 2, bw * .7); vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, light ? 'rgba(0,0,0,.08)' : 'rgba(0,0,0,.35)'); x.fillStyle = vg; x.fillRect(bx, by, bw, bh);
+      x.fillStyle = ink2; x.globalAlpha = .7; x.font = F(400, 18); x.textAlign = 'right'; x.fillText('© OpenStreetMap', bx + bw - 22, by + bh - 18); x.textAlign = 'left'; x.globalAlpha = 1; }
+    if (!P) { const la = pts.map(p => p[1]), lo = pts.map(p => p[2]), k = Math.cos(la[0] * Math.PI / 180);
+      const minX = Math.min(...lo) * k, maxX = Math.max(...lo) * k, minY = Math.min(...la), maxY = Math.max(...la), sc = Math.min((bw - 120) / (maxX - minX || 1e-9), (bh - 120) / (maxY - minY || 1e-9));
+      const ox = bx + bw / 2 - (minX + maxX) / 2 * sc, oy = by + bh / 2 + (minY + maxY) / 2 * sc; P = p => [ox + p[2] * k * sc, oy - p[1] * sc]; }
+    const top = Math.max(t.max, 1); x.lineCap = 'round'; x.lineJoin = 'round';
+    x.strokeStyle = light ? 'rgba(255,255,255,.9)' : 'rgba(0,0,0,.55)'; x.lineWidth = 15; x.beginPath(); pts.forEach((p, i) => { const [u, v] = P(p); i ? x.lineTo(u, v) : x.moveTo(u, v); }); x.stroke();
+    x.lineWidth = 9;
     for (let i = 1; i < pts.length; i++) { const [a0, a1] = P(pts[i - 1]), [b0, b1] = P(pts[i]); x.strokeStyle = HEAT[Math.min(5, Math.floor(clamp(pts[i][4] / top, 0, .999) * 6))]; x.beginPath(); x.moveTo(a0, a1); x.lineTo(b0, b1); x.stroke(); }
     const [s0, s1] = P(pts[0]), [e0, e1] = P(pts[pts.length - 1]);
     x.fillStyle = '#fff'; x.beginPath(); x.arc(s0, s1, 13, 0, 7); x.fill(); x.fillStyle = acc; x.beginPath(); x.arc(e0, e1, 15, 0, 7); x.fill();
+    x.strokeStyle = '#fff'; x.lineWidth = 4; x.stroke();
   }
+  x.restore();
   // Werte
   const uk = S.units[t.profile] || 'kmh', su = uk === 'pace' ? 'kmh' : uk, ski = t.profile === 'ski';
   const vals = [[ski ? 'Skistrecke' : 'Strecke', fDist(t.dist, uk)], ['Maximum', fSpdU(t.max, su)], ski ? ['Abfahrten', [nf(t.runs || 0), '']] : ['Schnitt', uk === 'pace' ? [fSpd(t.avg, 'pace'), '/km'] : fSpdU(t.avg, su)],
@@ -1542,6 +1573,7 @@ async function shareImage(t, pts) {
     x.fillStyle = ink2; x.font = F(400, 28); x.fillText(l, cx, cy); x.fillStyle = ink; x.font = F(300, 64); x.fillText(v, cx, cy + 70); const w = x.measureText(v).width; x.fillStyle = ink2; x.font = F(400, 28); x.fillText(u, cx + w + 10, cy + 70); });
   x.fillStyle = acc; x.font = F(500, 30); x.fillText(`Höchsttempo: ${animal(t.max)}`, 80, H - 70);
   const blob = await new Promise(r => c.toBlob(r, 'image/png'));
+  toast('Bild fertig', 1200);
   await shareFile(`${t.name.replace(/[^\p{L}\p{N} _.-]+/gu, '').trim() || 'Fahrt'}.png`, blob, 'image/png');
 }
 
