@@ -11,7 +11,7 @@ const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const params = new URLSearchParams(location.search);
-const VERSION = '1.9';
+const VERSION = '2.0';
 
 /* ---------- Profile & Einheiten ---------- */
 const PROFILES = {
@@ -625,7 +625,37 @@ function setCalm(on) { if (on === calm) return; calm = on; document.body.classLi
 let map = null, tileL, posM, accC, routeL, parkM, follow = true;
 const lightTheme = () => document.body.classList.contains('theme-weiss');
 const STYLE = 'https://tiles.openfreemap.org/styles/positron';
-const baseLayer = () => (L.maplibreGL ? L.maplibreGL({ style: STYLE, attribution: ATTR }) : L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: ATTR }));
+/* Kartenstil: helle Positron-Karte; für dunkle Designs werden alle Farben des Stils selbst abgedunkelt (zuverlässiger als ein Filter) */
+let styleRaw = null;
+const EMPTY = { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#1c1b19' } }] };
+function darken(str) {
+  const m = /^#([0-9a-f]{3,8})$/i.exec(str) || null; let r, g, b, al = 1;
+  if (m) { let h = m[1]; if (h.length < 6) h = h.split('').map(c => c + c).join(''); r = parseInt(h.slice(0, 2), 16); g = parseInt(h.slice(2, 4), 16); b = parseInt(h.slice(4, 6), 16); if (h.length === 8) al = parseInt(h.slice(6), 16) / 255; }
+  else { const n = /^rgba?\(\s*([\d.]+)[ ,]+([\d.]+)[ ,]+([\d.]+)(?:[ ,/]+([\d.]+%?))?\s*\)$/i.exec(str); if (!n) { const hs = /^hsla?\(\s*([\d.]+)[ ,]+([\d.]+)%[ ,]+([\d.]+)%(?:[ ,/]+([\d.]+))?\s*\)$/i.exec(str); if (!hs) return str; const hh = +hs[1], ss = +hs[2] / 100, ll = +hs[3] / 100; const L2 = .1 + (1 - ll) * .5; return `hsla(${hh},${Math.round(ss * 35)}%,${Math.round(L2 * 100)}%,${hs[4] ?? 1})`; } r = +n[1]; g = +n[2]; b = +n[3]; if (n[4]) al = n[4].endsWith('%') ? parseFloat(n[4]) / 100 : +n[4]; }
+  r /= 255; g /= 255; b /= 255; const mx = Math.max(r, g, b), mn = Math.min(r, g, b); let h = 0, sat = 0; const l = (mx + mn) / 2;
+  if (mx !== mn) { const d = mx - mn; sat = l > .5 ? d / (2 - mx - mn) : d / (mx + mn); h = mx === r ? (g - b) / d + (g < b ? 6 : 0) : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; h *= 60; }
+  const L2 = .09 + (1 - l) * .52;
+  return `hsla(${Math.round(h)},${Math.round(sat * 38)}%,${Math.round(L2 * 100)}%,${al})`;
+}
+function darkWalk(v) { if (typeof v === 'string') return darken(v); if (Array.isArray(v)) return v.map(darkWalk); if (v && typeof v === 'object') { const o = {}; for (const k in v) o[k] = darkWalk(v[k]); return o; } return v; }
+function darkStyle(st) {
+  const o = JSON.parse(JSON.stringify(st));
+  for (const l of o.layers) if (l.paint) for (const k in l.paint) if (/color$/.test(k)) l.paint[k] = darkWalk(l.paint[k]);
+  return o;
+}
+async function applyStyle(g) {
+  try {
+    const gm = g.getMaplibreMap && g.getMaplibreMap(); if (!gm) return;
+    if (!styleRaw) styleRaw = await (await fetch(STYLE)).json();
+    gm.setStyle(lightTheme() ? styleRaw : darkStyle(styleRaw));
+  } catch (e) { /* offline: Karte bleibt leer */ }
+}
+function baseLayer() {
+  if (!L.maplibreGL) return L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: ATTR });
+  const g = L.maplibreGL({ style: lightTheme() ? STYLE : EMPTY, attribution: ATTR });
+  g.once('add', () => { if (!lightTheme()) applyStyle(g); });
+  return g;
+}
 const ATTR = '© <a href="https://openfreemap.org">OpenFreeMap</a> © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
 function initMap() {
   if (map) { setTimeout(() => map.invalidateSize(), 60); if (follow && live.fix) map.setView([live.fix.lat, live.fix.lon], map.getZoom(), { animate: false }); return; }
@@ -653,7 +683,7 @@ function updateParkMarker() {
   if (S.parking) parkM = L.marker([S.parking.lat, S.parking.lon], { icon: L.divIcon({ className: '', html: '<div class="pin">P</div>', iconSize: [30, 30], iconAnchor: [15, 15] }) }).addTo(map).on('click', openParking);
 }
 function restyleMap() {
-  if (map) { routeL.setStyle({ color: cssVar('--accent') }); accC.setStyle({ fillColor: cssVar('--accent') }); }
+  if (map) { routeL.setStyle({ color: cssVar('--accent') }); accC.setStyle({ fillColor: cssVar('--accent') }); if (tileL && tileL.getMaplibreMap) applyStyle(tileL); }
 }
 
 /* ---------- Sheets ---------- */

@@ -161,11 +161,6 @@ body.calm .tabbar{opacity:0;transform:translateY(30px);pointer-events:none}
 .theme-weiss .leaflet-control-attribution{background:rgba(255,255,255,.5)!important;color:#555!important}
 .theme-weiss .leaflet-control-attribution a{color:#333!important}
 .leaflet-bottom.leaflet-right{bottom:calc(var(--sb) + 2px)}
-.leaflet-tile-pane,.leaflet-gl-layer{filter:invert(1) hue-rotate(180deg) brightness(.82) contrast(.92) saturate(.55)}
-.theme-natur .leaflet-tile-pane,.theme-natur .leaflet-gl-layer{filter:invert(1) hue-rotate(168deg) brightness(.85) contrast(.92) saturate(.5) sepia(.25)}
-.theme-wueste .leaflet-tile-pane,.theme-wueste .leaflet-gl-layer{filter:invert(1) hue-rotate(160deg) brightness(.88) contrast(.92) saturate(.5) sepia(.45)}
-.theme-blau .leaflet-tile-pane,.theme-blau .leaflet-gl-layer{filter:invert(1) hue-rotate(190deg) brightness(.85) contrast(.95) saturate(.8)}
-.theme-weiss .leaflet-tile-pane,.theme-weiss .leaflet-gl-layer{filter:saturate(.55) sepia(.12)}
 .pos{position:relative;width:30px;height:30px}
 .pos i{position:absolute;inset:7px;border-radius:50%;background:var(--accent);border:3px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.5)}
 .pos b{position:absolute;left:50%;top:-9px;width:0;height:0;margin-left:-7px;border:7px solid transparent;border-bottom:12px solid var(--accent);transform-origin:7px 24px;opacity:.9}
