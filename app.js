@@ -11,7 +11,7 @@ const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const params = new URLSearchParams(location.search);
-const VERSION = '4.1';
+const VERSION = '4.2';
 
 /* ---------- Profile & Einheiten ---------- */
 const PROFILES = {
@@ -870,9 +870,9 @@ async function openRecords() {
 }
 
 /* ---------- Fahrtdetail ---------- */
-async function openTrip(id) {
+async function openTrip(id, opt = {}) {
   const list = await allTrips(), t = list.find(x => x.id === id); if (!t) return;
-  let pts = [], trk = {}; try { trk = (await DB.get('tracks', id)) || {}; pts = trk.pts || []; } catch (e) {}
+  let pts = [], trk = {}; try { trk = (await DB.get('tracks', id)) || {}; pts = trk.pts || []; if (opt.full && trk.orig) pts = trk.orig; } catch (e) {}
   const uk = S.units[t.profile] || 'kmh', su = uk === 'pace' ? 'kmh' : uk, P = PROF(t.profile);
   const st = (l, v) => `<div class="st glass"><div class="l">${l}</div><div class="v">${v}</div></div>`;
   const ski = t.profile === 'ski', pace = uk === 'pace', pz = t.pauseT || 0;
@@ -937,6 +937,7 @@ async function openTrip(id) {
   for (let i = 1; i < dpts.length - 1; i++) if (dpts[i][3] != null && dpts[i - 1][3] != null && dpts[i + 1][3] != null) dpts[i] = [...dpts[i]], dpts[i][3] = (dpts[i - 1][3] + dpts[i][3] * 2 + dpts[i + 1][3]) / 4;
   const t0 = pts.length ? pts[0][0] : 0, tN = pts.length ? pts[pts.length - 1][0] : 1;
   let trimOn = false, ta = 0, tb = pts.length - 1, curI = 0, trimL = null;
+  const keepA = opt.full ? Math.max(0, pts.findIndex(p => p[0] >= t.start)) : 0, keepB = opt.full ? Math.max(keepA + 3, pts.length - 1 - [...pts].reverse().findIndex(p => p[0] <= t.end)) : pts.length - 1;
   function draw(ci) {
     const W = cv.clientWidth, H = cv.clientHeight, dpr = devicePixelRatio || 1; cv.width = W * dpr; cv.height = H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H); if (dpts.length < 2) return;
@@ -969,20 +970,22 @@ async function openTrip(id) {
     if (dm) { if (on) { dm.dragging.disable(); dm.touchZoom.disable(); dm.doubleClickZoom.disable(); dm.getContainer().style.touchAction = 'none';
         if (!trimL) trimL = L.polyline([[], []], { color: '#888', weight: 4, opacity: .85, dashArray: '2 8' }).addTo(dm); }
       else { dm.dragging.enable(); dm.touchZoom.enable(); dm.doubleClickZoom.enable(); dm.getContainer().style.touchAction = ''; if (trimL) trimL.setLatLngs([[], []]); } }
-    if (on) { play.stop(); ta = 0; tb = pts.length - 1; trimInfo(); setTimeout(() => $('#trimbox', sh.body).scrollIntoView({ behavior: 'smooth', block: 'end' }), 60); } else draw(curI); };
+    if (on) { play.stop(); ta = keepA; tb = Math.min(pts.length - 1, keepB); trimInfo(); setTimeout(() => $('#trimbox', sh.body).scrollIntoView({ behavior: 'smooth', block: 'end' }), 60); } else draw(curI); };
   const nearest = e => { if (!dm) return -1; const r = dm.getContainer().getBoundingClientRect(), pt = L.point(e.clientX - r.left, e.clientY - r.top); let best = -1, bd = 1e12;
     for (let i = 0; i < ll.length; i++) { const q = dm.latLngToContainerPoint(ll[i]), d = (q.x - pt.x) ** 2 + (q.y - pt.y) ** 2; if (d < bd) { bd = d; best = i; } } return best; };
   setTimeout(() => { const c = $('#dmap', sh.body); if (!c) return; const mv = e => { if (!trimOn) return; if (e.type === 'pointermove' && !(e.buttons || e.pointerType === 'touch')) return; const i = nearest(e); if (i >= 0) { cursor(i); trimInfo(); } };
     c.addEventListener('pointerdown', mv); c.addEventListener('pointermove', mv); }, 120);
-  $('#d-trim', sh.body).onclick = () => { if (pts.length < 10) { toast('Zu wenige Punkte'); return; } setTrim(true); cursor(0); trimInfo(); };
-  $('#tb-x', sh.body).onclick = () => setTrim(false);
+  $('#d-trim', sh.body).onclick = () => { if (trk.orig && !opt.full) { sh.close(); setTimeout(() => openTrip(id, { full: true, trim: true }), 420); return; }
+    if (pts.length < 10) { toast('Zu wenige Punkte'); return; } setTrim(true); cursor(ta); trimInfo(); };
+  if (opt.trim) setTimeout(() => { if (trk.orig && opt.full) { setTrim(true); cursor(ta); trimInfo(); } }, 700);
+  $('#tb-x', sh.body).onclick = () => { if (opt.full) { sh.close(); setTimeout(() => openTrip(id), 420); } else setTrim(false); };
   $('#tb-a', sh.body).onclick = () => { if (curI >= tb - 2) { toast('Anfang muss vor dem Ende liegen'); return; } ta = curI; trimInfo(); };
   $('#tb-b', sh.body).onclick = () => { if (curI <= ta + 2) { toast('Ende muss nach dem Anfang liegen'); return; } tb = curI; trimInfo(); };
   const saveTrim = async (keep, orig) => { const r = replaySummary(keep, t.profile); if (r.pts.length < 3) { toast('Zu kurz'); return; }
     const sum = Object.assign({}, t, r.sum); const rec = { id: t.id, pts: r.pts }; if (orig) rec.orig = orig;
     try { await DB.put('tracks', rec); await DB.put('trips', sum); } catch (e) { toast('Speichern fehlgeschlagen'); return; }
     tripsCache = null; sh.close(); toast('Fahrt zugeschnitten'); if (curView === 'fahrten') renderTrips(); setTimeout(() => openTrip(t.id), 450); };
-  $('#tb-ok', sh.body).onclick = () => { if (ta === 0 && tb === pts.length - 1) { toast('Nichts zu schneiden'); return; } saveTrim(pts.slice(ta, tb + 1), trk.orig || pts); };
+  $('#tb-ok', sh.body).onclick = () => { if (ta === keepA && tb === Math.min(pts.length - 1, keepB)) { toast('Nichts geändert'); return; } saveTrim(pts.slice(ta, tb + 1), trk.orig || pts); };
   const rs = $('#tb-rs', sh.body); if (rs) rs.onclick = () => saveTrim(trk.orig.slice(), null);
   // Wiedergabe
   const play = { raf: 0, on: false,
