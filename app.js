@@ -11,7 +11,7 @@ const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const params = new URLSearchParams(location.search);
-const VERSION = '4.3';
+const VERSION = '4.4';
 
 /* ---------- Profile & Einheiten ---------- */
 const PROFILES = {
@@ -417,7 +417,7 @@ function recordFix(f) {
     else if (st.altRef - a >= 4) { c.down = st.altRef - a; st.altRef = a; }
     if (st.peak == null) st.peak = a;
     if (lift) { if (st.phase === 'down' && st.runTop - st.low >= 25) endRun(); st.phase = 'up'; st.peak = a; }
-    else if (st.phase !== 'down') { if (a > st.peak) st.peak = a; if (st.peak - a >= 25) { st.phase = 'down'; st.runTop = st.peak; st.low = a; st.runMax = 0; } }
+    else if (st.phase !== 'down') { if (a > st.peak) st.peak = a; if (st.peak - a >= 25) { st.phase = 'down'; st.runTop = st.peak; st.low = a; st.runMax = 0; st.runT0 = f.t; } }
     else { if (a < st.low) st.low = a; if (a - st.low >= 25) { endRun(); st.phase = 'up'; st.peak = a; } }
   }
   pauseStep(st, f, c, lift, trip.profile);
@@ -439,7 +439,7 @@ function recordFix(f) {
 const fDurSay = s => { s = Math.round(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return h ? `${h} Stunden ${m} Minuten` : `${m} Minuten ${s % 60} Sekunden`; };
 function endRun() {
   const st = trip.st; st.runs++; st.runVert += st.runTop - st.low;
-  st.runList.push({ top: Math.round(st.runTop), low: Math.round(st.low), max: st.runMax, t: Date.now() });
+  st.runList.push({ top: Math.round(st.runTop), low: Math.round(st.low), max: st.runMax, t: Date.now(), d: st.runT0 ? Math.round((trip.pts.length ? trip.pts[trip.pts.length - 1][0] : st.runT0) - st.runT0) / 1000 : 0 });
   if (trip.profile === 'ski') say(`Abfahrt ${st.runs}. Höchsttempo ${fSpd(st.runMax)} ${U().say}.`);
 }
 
@@ -901,7 +901,7 @@ async function openTrip(id, opt = {}) {
     splitsH = `<div class="sec bsec"><span>${t.profile === 'lauf' ? 'Kilometer' : 'Teilstrecken'}</span></div><div class="list glass">${t.splits.map((x, i) => `<div class="row"><span class="ic" style="font-size:15px;color:var(--accent)">${x[0]}</span><span class="tx"><div class="t1">${t.profile === 'lauf' ? fDur(dts[i]).join(' ') : nf(step / dts[i] * 3.6, 1) + ' km/h'}</div><div class="t2">${t.profile === 'lauf' ? fSpd(step * 1000 / dts[i], 'pace') + ' /km' : fDur(dts[i]).join(' ')}</div></span><span class="rv" style="color:${dts[i] === best ? 'var(--accent)' : 'var(--ink-2)'}">${dts[i] === best ? 'Schnellste' : ''}</span></div>`).join('')}</div>`;
   }
   let runs = '';
-  if (t.profile === 'ski' && t.runList && t.runList.length) runs = `<div class="sec"><span>Abfahrten</span></div><div class="list glass">${t.runList.map((r, i) => `<div class="row"><span class="ic" style="font-size:15px;color:var(--accent)">${i + 1}</span><span class="tx"><div class="t1">${nf(r.top - r.low)} Tiefenmeter</div><div class="t2">${nf(r.top)} m → ${nf(r.low)} m</div></span><span class="rv" style="color:var(--ink)">${fSpdU(r.max, su).join(' ')}</span></div>`).join('')}</div>`;
+  if (t.profile === 'ski' && t.runList && t.runList.length) runs = `<div class="sec"><span>Abfahrten</span></div><div class="list glass">${t.runList.map((r, i) => `<div class="row"><span class="ic" style="font-size:15px;color:var(--accent)">${i + 1}</span><span class="tx"><div class="t1">${nf(r.top - r.low)} Tiefenmeter</div><div class="t2">${nf(r.top)} m → ${nf(r.low)} m${r.d > 20 ? ' · ' + fDur(r.d).join(' ') : ''}</div></span><span class="rv" style="color:var(--ink)">${fSpdU(r.max, su).join(' ')}</span></div>`).join('')}</div>`;
   const sh = openSheet(t.name, `<div class="note" style="margin:-8px 4px 12px">${fDate(t.start)} · ${fTime(t.start)}–${fTime(t.end)} · ${P.name}</div>
    <div class="dmap" id="dmap"></div><div class="heatkey"><span>langsam</span><i></i><span>schnell</span></div>${t.max > 1 ? `<div class="fun">${ico('spark')}Höchsttempo: ${animal(t.max)}</div>` : ''}<div id="d-stats">${stats}</div>
    <div class="chart glass"><div class="read"><span id="c-l">Tempo und Höhe</span><b id="c-r"></b></div><canvas id="cv"></canvas></div>
