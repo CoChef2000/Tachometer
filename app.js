@@ -11,7 +11,7 @@ const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const params = new URLSearchParams(location.search);
-const VERSION = '4.6';
+const VERSION = '4.7';
 
 /* ---------- Profile & Einheiten ---------- */
 const PROFILES = {
@@ -296,8 +296,8 @@ function trackMax(f) {
   if (maxBuf.length < 3 || f.t - maxBuf[0].t > 6000) return;
   const P = PROF(), m = peakOf(maxBuf, P);
   if (m > P.max / 3.6 * 1.3) return;
-  const key = dayKey(); if (!S.dayMax || S.dayMax.d !== key) S.dayMax = { d: key, v: 0 };
-  if (m > S.dayMax.v) { S.dayMax.v = m; save(); renderTiles(); }
+  const key = dayKey(); if (!S.dayMax || S.dayMax.d !== key || typeof S.dayMax.v !== 'object') S.dayMax = { d: key, v: {} };
+  if (m > (S.dayMax.v[S.profile] || 0)) { S.dayMax.v[S.profile] = m; save(); renderTiles(); }
 }
 function setGps(q, txt) { live.q = q; const d = $('#gps-dot'); d.className = 'gps-dot ' + q; $('#gps-txt').textContent = txt; }
 function onPos(p) {
@@ -705,7 +705,7 @@ const TILES = {
   time: { l: 'Fahrzeit', v: st => vu(fDur(st.moving)) },
   elapsed: { l: 'Zeit', v: () => vu(fDur(trip ? elapsed(trip) / 1000 : 0)) },
   avg: { l: 'Schnitt', v: (st, uk) => vu(fSpdU(st.moving > 0 ? st.dist / st.moving : 0, uk === 'pace' ? 'kmh' : uk)) },
-  max: { get l() { return trip ? 'Maximum' : 'Maximum heute'; }, v: (st, uk) => vu(fSpdU((trip ? st.max : S.dayMax && S.dayMax.d === dayKey() ? S.dayMax.v : 0), uk === 'pace' ? 'kmh' : uk)) },
+  max: { get l() { return trip ? 'Maximum' : 'Maximum heute'; }, v: (st, uk) => vu(fSpdU((trip ? st.max : S.dayMax && S.dayMax.d === dayKey() && S.dayMax.v && typeof S.dayMax.v === 'object' ? S.dayMax.v[S.profile] || 0 : 0), uk === 'pace' ? 'kmh' : uk)) },
   up: { l: 'Höhenmeter', v: (st, uk) => vu(fAlt(st.up, uk)) },
   down: { l: 'Tiefenmeter', v: (st, uk) => vu(fAlt(st.down, uk)) },
   runs: { l: 'Abfahrten', v: st => `${nf(st.runs)}` },
