@@ -492,11 +492,11 @@ html.tx *,html.tx *::before,html.tx *::after{transition:background-color .6s var
 .th.on i{transform:scale(1.08)}
 .th{transition:color .4s var(--ease)}
 @keyframes rin{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
-.sh-body>*,.view.active>*{animation:rin .5s var(--ease) both}
-.sh-body>*:nth-child(2),.view.active>*:nth-child(2){animation-delay:.04s}
-.sh-body>*:nth-child(3),.view.active>*:nth-child(3){animation-delay:.08s}
-.sh-body>*:nth-child(4),.view.active>*:nth-child(4){animation-delay:.12s}
-.sh-body>*:nth-child(n+5),.view.active>*:nth-child(n+5){animation-delay:.16s}
+.sh-body>*,.view.active>*:not(.alert):not(.hud-ctrl):not(.pk):not(.toast){animation:rin .5s var(--ease) both}
+.sh-body>*:nth-child(2),.view.active>*:not(.alert):nth-child(2){animation-delay:.04s}
+.sh-body>*:nth-child(3),.view.active>*:not(.alert):nth-child(3){animation-delay:.08s}
+.sh-body>*:nth-child(4),.view.active>*:not(.alert):nth-child(4){animation-delay:.12s}
+.sh-body>*:nth-child(n+5),.view.active>*:not(.alert):nth-child(n+5){animation-delay:.16s}
 .swipe2>*{animation:rin .5s var(--ease) both}
 .swipe2>*:nth-child(odd){animation-delay:.03s}.swipe2>*:nth-child(even){animation-delay:.07s}
 .seg button,.switch,.switch i,.row,.tool,.badge,.st,.press{transition:background-color .35s var(--ease),color .35s var(--ease),transform .35s var(--ease),box-shadow .35s var(--ease),opacity .35s var(--ease)}
@@ -522,3 +522,6 @@ html.tx *,html.tx *::before,html.tx *::after{transition:background-color .6s var
 .trimbox.open{display:block;animation:rin .45s var(--ease) both}
 .tb-h{font-size:16px;font-weight:600;margin-bottom:6px}
 .tb-r{font-size:14px;line-height:1.5;margin-bottom:12px;color:var(--ink)}
+
+.limit.est,#hud-limit.est{opacity:.62;border-style:dashed}
+.limit,#hud-limit{transition:opacity .4s var(--ease),border-color .4s var(--ease),color .4s var(--ease)}

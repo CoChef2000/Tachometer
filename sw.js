@@ -1,5 +1,5 @@
 /* Tempo – Offline-Speicher für die App selbst (Karten und Daten kommen live) */
-const V = 'tempo-v26';
+const V = 'tempo-v27';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'leaflet.js', 'leaflet.css', 'maplibre-gl.js', 'maplibre-gl.css', 'leaflet-maplibre-gl.js', 'manifest.webmanifest', 'titan.png', 'icon-192.png', 'apple-touch-icon.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(V).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== V).map(k => caches.delete(k)))).then(() => self.clients.claim())); });

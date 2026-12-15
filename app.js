@@ -11,7 +11,7 @@ const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const params = new URLSearchParams(location.search);
-const VERSION = '4.2';
+const VERSION = '4.3';
 
 /* ---------- Profile & Einheiten ---------- */
 const PROFILES = {
@@ -562,7 +562,7 @@ async function nameTrip(sum) {
 }
 
 /* ---------- Tempolimit (OpenStreetMap) ---------- */
-const OVP = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
+const OVP = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
 async function overpass(q) {
   for (const u of OVP) { try { const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 12000);
     const r = await fetch(u, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctl.signal });
@@ -592,8 +592,9 @@ function nearestOnWay(f, geom) {
   }
   return best;
 }
+const AT = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone === 'Europe/Vienna'; } catch (e) { return false; } })();
 const Limits = {
-  cur: null, last: null, ts: 0, busy: false,
+  cur: null, est: false, last: null, ts: 0, busy: false, fails: 0,
   onFix(f) {
     if (!PROF().limit || !S.limitShow || Demo.on || this.busy || f.acc > 40) return;
     const now = Date.now(), moved = this.last ? hav(this.last, f) : 1e9;
@@ -611,8 +612,13 @@ const Limits = {
         if (f.hdg != null && live.v > 3) sc += angDiff180(n.b, f.hdg) > 35 ? 30 : 0;
         if (w.tags.highway === 'service') sc += 10;
         if (!best || sc < best.sc) best = { sc, w }; }
-      if (best) { const lim = parseMax(best.w.tags); if (lim !== undefined) this.cur = lim; else if (best.w.tags.highway === 'motorway' && !this.cur) this.cur = null; else if (best.sc < 20) this.cur = null; }
-    } catch (e) {}
+      this.fails = 0;
+      if (best) { const lim = parseMax(best.w.tags), hw = best.w.tags.highway;
+        if (lim !== undefined) { this.cur = lim; this.est = false; }
+        else if (AT && hw === 'motorway') { this.cur = 130; this.est = true; }   // Österreich: Autobahn ohne Schild = 130
+        else if (AT && (hw === 'residential' || hw === 'living_street')) { this.cur = hw === 'living_street' ? 5 : 50; this.est = true; }   // Wohnstraße / Ortsgebiet
+        else if (best.sc < 20) { this.cur = null; this.est = false; } }
+    } catch (e) { this.fails++; }
     this.busy = false; renderLimit(); warnCheck();
   },
 };
@@ -621,8 +627,8 @@ function renderLimit() {
   el.classList.toggle('hidden', !show);
   const lim = Limits.cur, su = spdUnit();
   const txt = lim ? nf(su === UNITS.kmh ? lim : Math.round(lim * su.f / 3.6 / 5) * 5) : '–';
-  el.textContent = txt; el.classList.toggle('empty', !lim);
-  const hl = $('#hud-limit'); hl.textContent = txt; hl.classList.toggle('hidden', !lim || !show);
+  el.textContent = txt; el.classList.toggle('empty', !lim); el.classList.toggle('est', !!lim && Limits.est);
+  const hl = $('#hud-limit'); hl.classList.toggle('est', Limits.est); hl.textContent = txt; hl.classList.toggle('hidden', !lim || !show);
   const gl = $('#g-lim');
   if (gl) { if (lim && show) { const v = lim * su.f / 3.6, a = 135 + 270 * clamp(v / gMax, 0, 1); const [x0, y0] = polar(110, a), [x1, y1] = polar(130, a);
     gl.setAttribute('x1', x0); gl.setAttribute('y1', y0); gl.setAttribute('x2', x1); gl.setAttribute('y2', y1); gl.setAttribute('opacity', .95); } else gl.setAttribute('opacity', 0); }
@@ -630,7 +636,7 @@ function renderLimit() {
 let wasOver = false, lastWarn = 0;
 function warnCheck() {
   const P = PROF(), kmh = live.v * 3.6, lim = P.limit && S.limitShow ? Limits.cur : null;
-  let thr = lim ? lim + S.tolerance : null; const own = ownLim(); if (own > 0) thr = thr == null ? own : Math.min(thr, own);
+  let thr = lim && !Limits.est ? lim + S.tolerance : null; const own = ownLim(); if (own > 0) thr = thr == null ? own : Math.min(thr, own);
   const over = thr != null && kmh > thr && kmh > 5, now = Date.now();
   document.body.classList.toggle('over', over); $('#hud').classList.toggle('over', over);
   if (over && !wasOver) { beep(); if (S.warnVoice) say(lim && kmh > lim + S.tolerance ? `Tempolimit ${$('#limit').textContent}` : `Achtung, ${fSpd(live.v)} ${U().say}`); lastWarn = now; }
@@ -1856,5 +1862,5 @@ if (params.get('demo')) { if (PROFILES[params.get('demo')]) { S.profile = params
 else if (!S.welcomed) setTimeout(welcome, 400); else { startGPS(); attachSensors(); }
 if (params.get('view')) showView(params.get('view'));
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
-window.__tempo = { recordFix, pauseStep, openDiag, healViewport, maxH, Lifts, newStats, S, live, get trip() { return trip; }, startTrip, stopTrip, showView, openTrip, allTrips, openSettings, Demo, enterHud, enterPocket, openProfiles, openRecords, openCompass, openG, openZero, openParking, openWeather };
+window.__tempo = { Limits, recordFix, pauseStep, openDiag, healViewport, maxH, Lifts, newStats, S, live, get trip() { return trip; }, startTrip, stopTrip, showView, openTrip, allTrips, openSettings, Demo, enterHud, enterPocket, openProfiles, openRecords, openCompass, openG, openZero, openParking, openWeather };
 })();
