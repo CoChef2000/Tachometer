@@ -544,3 +544,12 @@ html.tx *,html.tx *::before,html.tx *::after{transition:background-color .6s var
 .legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12.5px;color:var(--ink-2);padding-bottom:10px}
 .legend i{display:inline-block;width:8px;height:8px;border-radius:4px;margin-right:6px}
 #a-body{transition:opacity .16s}
+
+/* Wisch-Löschen */
+.swr{position:relative;overflow:hidden;transition:height .4s var(--ease),opacity .3s var(--ease)}
+.swr.gone{opacity:0}
+.swr+.swr>.row::after{content:"";position:absolute;left:52px;right:0;top:0;height:1px;background:var(--hair)}
+.swr-del{position:absolute;right:0;top:0;bottom:0;width:96px;background:var(--danger);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:12.5px;font-weight:600}
+.swr-del .i{width:21px;height:21px}
+.swr>.row{background:transparent;will-change:transform}
+.swr .row{background:var(--sheet-solid,transparent)}

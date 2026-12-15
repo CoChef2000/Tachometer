@@ -11,7 +11,7 @@ const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const params = new URLSearchParams(location.search);
-const VERSION = '4.5';
+const VERSION = '4.6';
 
 /* ---------- Profile & Einheiten ---------- */
 const PROFILES = {
@@ -847,11 +847,31 @@ async function renderTrips() {
   html += `<div class="sec"><span>Alle Aufzeichnungen</span><button id="b-rec">${ico('trophy', 'width:15px;height:15px;vertical-align:-3px')} Rekorde</button></div>`;
   if (!list.length) html += `<div class="card glass empty">${ico('trips')}<div>Noch keine Aufzeichnungen.<br>Starte im Tacho deine erste Fahrt.</div></div>`;
   else html += `<div class="list glass">${list.map(t => { const tu = S.units[t.profile] || 'kmh';
-    return `<button class="row" data-t="${t.id}"><span class="ic">${ico(PICON[t.profile] || 'auto')}</span><span class="tx"><div class="t1">${esc(t.name)}</div><div class="t2">${fDate(t.start)}, ${fTime(t.start)} · ${fDist(t.dist, tu).join(' ')} · ${fDurLong(t.moving)} · max ${fSpdU(t.max, tu === 'pace' ? 'kmh' : tu).join(' ')}</div></span><span class="rv">${ico('chev')}</span></button>`; }).join('')}</div>`;
+    return `<div class="swr" data-sw="${t.id}"><button class="swr-del" data-del="${t.id}" aria-label="Löschen">${ico('trash')}<span>Löschen</span></button><button class="row" data-t="${t.id}"><span class="ic">${ico(PICON[t.profile] || 'auto')}</span><span class="tx"><div class="t1">${esc(t.name)}</div><div class="t2">${fDate(t.start)}, ${fTime(t.start)} · ${fDist(t.dist, tu).join(' ')} · ${fDurLong(t.moving)} · max ${fSpdU(t.max, tu === 'pace' ? 'kmh' : tu).join(' ')}</div></span><span class="rv">${ico('chev')}</span></button></div>`; }).join('')}</div>`;
   el.innerHTML = html;
   $('#b-rec').onclick = openRecords;
   $$('[data-rg]', el).forEach(b => b.onclick = () => { S.statRange = b.dataset.rg; save(); renderTrips(); });
-  $$('[data-t]', el).forEach(b => b.onclick = () => openTrip(b.dataset.t));
+  bindSwipeDelete(el);
+}
+/* Nach links wischen zeigt „Löschen“ */
+function bindSwipeDelete(root) {
+  const W = 96; let openEl = null;
+  const setX = (r, x, anim) => { r.style.transition = anim ? 'transform .38s var(--ease)' : 'none'; r.style.transform = `translateX(${x}px)`; r.dataset.x = x; const d = r.parentNode.querySelector('.swr-del'); d.style.transition = anim ? 'opacity .38s var(--ease)' : 'none'; d.style.opacity = Math.min(1, Math.max(0, -x / (W * .6))); d.style.pointerEvents = x < -W * .5 ? 'auto' : 'none'; };
+  const close = (w) => { if (!w) return; setX(w.querySelector('.row'), 0, true); if (openEl === w) openEl = null; };
+  $$('.swr', root).forEach(w => {
+    const r = w.querySelector('.row'); setX(r, 0, false); let x0 = 0, y0 = 0, base = 0, drag = false, id = null, moved = false;
+    r.style.touchAction = 'pan-y';
+    r.addEventListener('pointerdown', e => { x0 = e.clientX; y0 = e.clientY; base = +r.dataset.x || 0; drag = false; moved = false; id = e.pointerId; if (openEl && openEl !== w) close(openEl); });
+    r.addEventListener('pointermove', e => { if (e.pointerId !== id) return; const dx = e.clientX - x0, dy = e.clientY - y0;
+      if (!drag) { if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.4) { drag = true; try { r.setPointerCapture(id); } catch (_) {} } else return; }
+      moved = true; let x = base + dx; if (x > 0) x = 0; if (x < -W) x = -W - (-W - x) * .25; setX(r, x, false); });
+    const end = e => { if (e.pointerId !== id) return; id = null; if (!drag) return; const x = +r.dataset.x || 0; if (x < -W * .45) { setX(r, -W, true); openEl = w; } else close(w); setTimeout(() => moved = false, 60); };
+    r.addEventListener('pointerup', end); r.addEventListener('pointercancel', end);
+    r.addEventListener('click', e => { if (moved) { e.preventDefault(); return; } if ((+r.dataset.x || 0) < -4) { close(w); return; } openTrip(w.dataset.sw); });
+    w.querySelector('.swr-del').onclick = async () => { const id2 = w.dataset.sw; w.style.height = w.offsetHeight + 'px'; w.getBoundingClientRect(); w.classList.add('gone'); w.style.height = '0px';
+      try { await DB.del('trips', id2); await DB.del('tracks', id2); } catch (e) { toast('Löschen fehlgeschlagen'); renderTrips(); return; } tripsCache = null; toast('Gelöscht'); setTimeout(renderTrips, 420); };
+  });
+  document.addEventListener('pointerdown', e => { if (openEl && !openEl.contains(e.target)) close(openEl); }, { passive: true, capture: true });
 }
 async function openRecords() {
   const list = await allTrips(); const by = {}; let total = 0, longest = null, longestT = null;
@@ -1040,7 +1060,6 @@ function renderMore() {
    <button class="tool glass press" data-tool="hud">${ico('hud')}<div><div class="tn">HUD</div><div class="ts">Spiegelt in die Scheibe</div></div></button>
    <button class="tool glass press" data-tool="pocket">${ico('pocket')}<div><div class="tn">Taschenmodus</div><div class="ts">Schwarz, gesperrt</div></div></button>
    <button class="tool glass press" data-tool="laps">${ico('timer')}<div><div class="tn">Rundenzeiten</div><div class="ts">${Laps.gate ? `Läuft · ${Laps.list.length} ${Laps.list.length === 1 ? 'Runde' : 'Runden'}` : 'Start und Ziel setzen'}</div></div></button>
-   <button class="tool glass press" data-tool="records">${ico('trophy')}<div><div class="tn">Rekorde</div><div class="ts">Bestwerte je Profil</div></div></button>
    <button class="tool glass press" data-tool="engine">${ico('spark')}<div><div class="tn">Motorsound</div><div class="ts">${Engine.on ? 'An' : 'Klingt nach Tempo'}</div></div></button>
   </div>
   <div class="sec"><span>Einstellungen</span></div>
@@ -1054,7 +1073,7 @@ function renderMore() {
    ${setRow('about', 'info', 'Über Tempo', 'Hinweise, Datenquellen, Demo')}
   </div>`;
   bindSwipes($('#more'));
-  $$('[data-tool]').forEach(b => b.onclick = () => ({ compass: openCompass, g: openG, zero: openZero, park: openParking, wx: openWeather, hud: enterHud, pocket: enterPocket, laps: openLaps, records: openRecords, engine: () => { Engine.toggle(); renderMore(); } })[b.dataset.tool]());
+  $$('[data-tool]').forEach(b => b.onclick = () => ({ compass: openCompass, g: openG, zero: openZero, park: openParking, wx: openWeather, hud: enterHud, pocket: enterPocket, laps: openLaps, engine: () => { Engine.toggle(); renderMore(); } })[b.dataset.tool]());
   $$('[data-set]').forEach(b => b.onclick = () => openSettings(b.dataset.set));
 }
 const setRow = (k, icn, t1, t2) => `<button class="row" data-set="${k}"><span class="ic">${ico(icn)}</span><span class="tx"><div class="t1">${t1}</div><div class="t2">${esc(t2)}</div></span><span class="rv">${ico('chev')}</span></button>`;
@@ -1721,18 +1740,6 @@ function openAnalyse(t, pts) {
   const show = k => { const b = $('#a-body', sh.body); b.style.opacity = 0; setTimeout(() => { b.innerHTML = analyseHtml(t, pts, k); b.style.opacity = 1; }, 160); };
   $$('[data-seg=atab] button', sh.body).forEach(b => b.onclick = () => { $$('[data-seg=atab] button', sh.body).forEach(x => x.classList.toggle('on', x === b)); show(b.dataset.v); });
   $('#a-body', sh.body).innerHTML = analyseHtml(t, pts, tabs[0][0]);
-}
-async function openRecords() {
-  const list = await allTrips(), sh = openSheet('Rekorde', '<div id="rec-b"></div>'); const su = k => { const u = S.units[k] || 'kmh'; return u === 'pace' ? 'kmh' : u; };
-  const profs = Object.keys(PROFILES).filter(k => list.some(t => t.profile === k));
-  if (!profs.length) { $('#rec-b', sh.body).innerHTML = '<p class="note">Noch keine Fahrten gespeichert.</p>'; return; }
-  const one = (k, tr) => `<div class="sec"><span>${PROF(k).name}</span></div><div class="glass acard">${tr}</div>`;
-  const rec = (l, t, v) => t ? `<div class="arow"><div><div class="al">${l}</div><div class="as">${fDate(t.start)} · ${t.name}</div></div><div class="av">${v}</div></div>` : '';
-  const best = (arr, f) => arr.reduce((a, b) => f(b) > f(a) ? b : a, arr[0]);
-  $('#rec-b', sh.body).innerHTML = profs.map(k => { const a = list.filter(t => t.profile === k), u = S.units[k] || 'kmh';
-    const mx = best(a, t => t.max), ln = best(a, t => t.dist), du = best(a, t => t.dur), hi = best(a, t => t.up || 0), an = best(a, t => t.down || 0);
-    return one(k, rec('Höchstes Tempo', mx, fSpdU(mx.max, su(k)).join(' ')) + rec('Längste Strecke', ln, fDist(ln.dist, u).join(' ')) + rec('Längste Dauer', du, fDur(du.dur).join(' '))
-      + (hi.up > 20 ? rec('Meiste Höhenmeter', hi, fAlt(hi.up, u).join(' ')) : '') + (k === 'ski' ? rec('Meiste Tiefenmeter', an, fAlt(an.down, u).join(' ')) + rec('Meiste Abfahrten', best(a, t => t.runs || 0), best(a, t => t.runs || 0).runs) : '')); }).join('');
 }
 
 /* ---------- Abzeichen ---------- */
