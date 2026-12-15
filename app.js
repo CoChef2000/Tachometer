@@ -11,7 +11,7 @@ const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const params = new URLSearchParams(location.search);
-const VERSION = '4.0';
+const VERSION = '4.1';
 
 /* ---------- Profile & Einheiten ---------- */
 const PROFILES = {
@@ -138,7 +138,7 @@ function beep(kind = 'warn') {
   } catch (e) {}
 }
 function say(text) {
-  if (!S.voice || !('speechSynthesis' in window)) return;
+  if (replaying || !S.voice || !('speechSynthesis' in window)) return;
   try { const u = new SpeechSynthesisUtterance(text); u.lang = 'de-DE'; u.rate = 1.02;
     const v = speechSynthesis.getVoices().find(v => /^de/i.test(v.lang)); if (v) u.voice = v; speechSynthesis.speak(u); } catch (e) {}
 }
@@ -360,6 +360,7 @@ function updateMeta() {
 
 /* ---------- Aufzeichnung ---------- */
 let trip = null;
+let replaying = false;
 const newStats = () => ({ dist: 0, moving: 0, max: 0, up: 0, down: 0, runs: 0, runVert: 0, runList: [], buf: [], prev: null, altS: null, altRef: null, phase: 'up', peak: null, low: null, runTop: null, runMax: 0, lastPt: 0, lift: false, liftSrc: null, liftStart: 0, lifts: 0, lDist: 0, lMov: 0, lUp: 0, log: [], pz: null, pause: false, pauseStart: 0, pzLast: 0, pauseT: 0, pauses: 0, splits: [] });
 function startTrip() {
   unlockAudio(); lastMove = Date.now();
@@ -391,7 +392,8 @@ function recordFix(f) {
   const v = f.spd || 0;
   const altOk = f.alt != null && (f.altAcc == null || f.altAcc <= 25);
   if (altOk) st.altS = st.altS == null ? f.alt : st.altS + (f.alt - st.altS) * .35;
-  if (ski) Lifts.update(f, st);
+  if (ski && !replaying) Lifts.update(f, st);
+  if (replaying) st.lift = !!f.lift;
   const lift = ski && st.lift;
   const c = { t: f.t, dist: 0, mov: 0, up: 0, down: 0, lift: false };
   const p = st.prev;
@@ -414,7 +416,7 @@ function recordFix(f) {
     else if (a - st.altRef >= 4) { c.up = a - st.altRef; st.altRef = a; }
     else if (st.altRef - a >= 4) { c.down = st.altRef - a; st.altRef = a; }
     if (st.peak == null) st.peak = a;
-    if (lift) { st.phase = 'up'; st.peak = a; }
+    if (lift) { if (st.phase === 'down' && st.runTop - st.low >= 25) endRun(); st.phase = 'up'; st.peak = a; }
     else if (st.phase !== 'down') { if (a > st.peak) st.peak = a; if (st.peak - a >= 25) { st.phase = 'down'; st.runTop = st.peak; st.low = a; st.runMax = 0; } }
     else { if (a < st.low) st.low = a; if (a - st.low >= 25) { endRun(); st.phase = 'up'; st.peak = a; } }
   }
@@ -424,7 +426,7 @@ function recordFix(f) {
   if (ski) { st.log.push(c); while (st.log.length > 1 && f.t - st.log[0].t > 900000) st.log.shift(); }
   if (!st.lastPt || f.t - st.lastPt >= 900) {
     trip.pts.push([f.t, +f.lat.toFixed(6), +f.lon.toFixed(6), f.alt == null ? null : Math.round(f.alt * 10) / 10, Math.round(v * 100) / 100, Math.round(f.acc), lift ? 1 : 0]);
-    st.lastPt = f.t; if (routeL) routeL.addLatLng([f.lat, f.lon]);
+    st.lastPt = f.t; if (routeL && !replaying) routeL.addLatLng([f.lat, f.lon]);
   }
   const sp = trip.profile === 'lauf' ? 1000 : trip.profile === 'rad' ? 5000 : 0;
   if (sp && st.dist >= (st.splits.length + 1) * sp) {
@@ -507,6 +509,24 @@ const Lifts = {
   },
 };
 Lifts.init();
+/* Fahrt aus gespeicherten Punkten neu berechnen (für Zuschneiden) */
+function replaySummary(pts, profile) {
+  const saved = trip, tmp = { id: 'replay', profile, start: pts[0][0], status: 'rec', paused: 0, pauseAt: null, pts: [], st: newStats() };
+  replaying = true; trip = tmp;
+  try {
+    let lastLift = 0, gaps = 0;
+    pts.forEach((q, i) => { if (i && q[0] - pts[i - 1][0] > 120000) gaps += q[0] - pts[i - 1][0];
+      if (q[6] && !lastLift) tmp.st.lifts++; lastLift = q[6];
+      recordFix({ t: q[0], lat: q[1], lon: q[2], alt: q[3], spd: q[4], acc: q[5] || 5, altAcc: null, lift: q[6] }); });
+    const st = tmp.st; let cut = tmp.pts.length;
+    if (st.pause) { const k = tmp.pts.findIndex(p => p[0] > st.pauseStart + 5000); if (k > 2) { cut = k; st.pauseT = Math.max(0, st.pauseT - (st.pzLast - st.pauseStart) / 1000); } }
+    const kept = tmp.pts.slice(0, cut), first = kept[0], last = kept[kept.length - 1];
+    if (st.phase === 'down' && st.runTop - st.low >= 25) { st.runs++; st.runVert += st.runTop - st.low; st.runList.push({ top: Math.round(st.runTop), low: Math.round(st.low), max: st.runMax }); }
+    return { pts: kept, sum: { start: first[0], end: last[0], dur: Math.max(0, (last[0] - first[0] - gaps) / 1000), pauseT: st.pauseT || 0, pauses: st.pauses || 0, splits: st.splits || [], moving: st.moving, dist: st.dist,
+      max: st.max, avg: st.moving > 0 ? st.dist / st.moving : 0, up: st.up, down: st.down, runs: st.runs, runVert: st.runVert, runList: st.runList, lifts: st.lifts, liftDist: st.lDist, liftTime: st.lMov, liftUp: st.lUp,
+      a: [first[1], first[2]], b: [last[1], last[2]], n: kept.length } };
+  } finally { replaying = false; trip = saved; }
+}
 function persistTrip() { try { if (trip) { trip.savedAt = Date.now(); localStorage.setItem('tempo.cur', JSON.stringify(trip)); } else localStorage.removeItem('tempo.cur'); } catch (e) {} }
 async function stopTrip() {
   if (!trip) return;
@@ -852,7 +872,7 @@ async function openRecords() {
 /* ---------- Fahrtdetail ---------- */
 async function openTrip(id) {
   const list = await allTrips(), t = list.find(x => x.id === id); if (!t) return;
-  let pts = []; try { pts = ((await DB.get('tracks', id)) || {}).pts || []; } catch (e) {}
+  let pts = [], trk = {}; try { trk = (await DB.get('tracks', id)) || {}; pts = trk.pts || []; } catch (e) {}
   const uk = S.units[t.profile] || 'kmh', su = uk === 'pace' ? 'kmh' : uk, P = PROF(t.profile);
   const st = (l, v) => `<div class="st glass"><div class="l">${l}</div><div class="v">${v}</div></div>`;
   const ski = t.profile === 'ski', pace = uk === 'pace', pz = t.pauseT || 0;
@@ -879,9 +899,16 @@ async function openTrip(id) {
   const sh = openSheet(t.name, `<div class="note" style="margin:-8px 4px 12px">${fDate(t.start)} · ${fTime(t.start)}–${fTime(t.end)} · ${P.name}</div>
    <div class="dmap" id="dmap"></div><div class="heatkey"><span>langsam</span><i></i><span>schnell</span></div>${t.max > 1 ? `<div class="fun">${ico('spark')}Höchsttempo: ${animal(t.max)}</div>` : ''}<div id="d-stats">${stats}</div>
    <div class="chart glass"><div class="read"><span id="c-l">Tempo und Höhe</span><b id="c-r"></b></div><canvas id="cv"></canvas></div>
+   <div class="trimbox glass" id="trimbox"><div class="tb-h">Fahrt zuschneiden</div>
+     <p class="note" style="margin:0 0 10px">Ziehe mit dem Finger über die Karte oder das Diagramm bis zur richtigen Uhrzeit. Dann tippe auf „Anfang hier“ oder „Ende hier“.</p>
+     <div class="tb-r" id="tb-r"></div>
+     <div class="btnrow"><button class="btn glass press" id="tb-a">Anfang hier</button><button class="btn glass press" id="tb-b">Ende hier</button></div>
+     <div class="btnrow"><button class="btn btn-acc press" id="tb-ok">Übernehmen</button><button class="btn glass press" id="tb-x">Abbrechen</button></div>
+     ${trk.orig ? '<button class="btn glass press gl" id="tb-rs" style="margin-top:8px;width:100%">Original wiederherstellen</button>' : ''}</div>
    <div class="btnrow"><button class="btn btn-acc press" id="d-play">${ico('play')}Abspielen</button><button class="btn glass press" id="d-img">${ico('share')}Als Bild</button></div>
    <div class="btnrow"><button class="btn glass press gl" id="d-cmp">${ico('trips')}Vergleichen</button><button class="btn glass press gl" id="d-gpx">${ico('share')}GPX</button></div>
    ${splitsH}${runs}
+   <div class="btnrow"><button class="btn glass press gl" id="d-trim">${ico('edit')}Zuschneiden</button></div>
    <div class="btnrow"><button class="btn glass press gl" id="d-ren">${ico('edit')}Umbenennen</button><button class="btn glass press dng" id="d-del">${ico('trash')}Löschen</button></div>`,
     { onClose: () => { play.stop(); if (dm) dm.remove(); } });
   let dm = null, mk = null, line = null, prog = null;
@@ -909,6 +936,7 @@ async function openTrip(id) {
   if (aMax - aMin < 60) { const m = (aMax + aMin) / 2; aMin = m - 30; aMax = m + 30; }
   for (let i = 1; i < dpts.length - 1; i++) if (dpts[i][3] != null && dpts[i - 1][3] != null && dpts[i + 1][3] != null) dpts[i] = [...dpts[i]], dpts[i][3] = (dpts[i - 1][3] + dpts[i][3] * 2 + dpts[i + 1][3]) / 4;
   const t0 = pts.length ? pts[0][0] : 0, tN = pts.length ? pts[pts.length - 1][0] : 1;
+  let trimOn = false, ta = 0, tb = pts.length - 1, curI = 0, trimL = null;
   function draw(ci) {
     const W = cv.clientWidth, H = cv.clientHeight, dpr = devicePixelRatio || 1; cv.width = W * dpr; cv.height = H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H); if (dpts.length < 2) return;
@@ -917,11 +945,13 @@ async function openTrip(id) {
     const acc = cssVar('--accent'), g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, acc + '55'); g.addColorStop(1, acc + '00');
     ctx.beginPath(); dpts.forEach((p, i) => i ? ctx.lineTo(X(p), Yv(p[4])) : ctx.moveTo(X(p), Yv(p[4]))); ctx.lineWidth = 1.8; ctx.strokeStyle = acc; ctx.lineJoin = 'round'; ctx.stroke();
     ctx.lineTo(W, H); ctx.lineTo(0, H); ctx.closePath(); ctx.fillStyle = g; ctx.fill();
+    if (trimOn) { const xa = X(pts[ta]), xb = X(pts[tb]); ctx.fillStyle = cssVar('--sheet'); ctx.globalAlpha = .78; ctx.fillRect(0, 0, xa, H); ctx.fillRect(xb, 0, W - xb, H); ctx.globalAlpha = 1;
+      ctx.strokeStyle = cssVar('--accent'); ctx.lineWidth = 2; [xa, xb].forEach(x => { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }); }
     if (ci != null && pts[ci]) { const x = X(pts[ci]); ctx.strokeStyle = cssVar('--ink'); ctx.globalAlpha = .6; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); ctx.globalAlpha = 1;
       ctx.fillStyle = acc; ctx.beginPath(); ctx.arc(x, Yv(pts[ci][4]), 4, 0, 7); ctx.fill(); }
   }
   function cursor(i) {
-    i = clamp(i, 0, pts.length - 1); const p = pts[i]; if (!p) return; draw(i);
+    i = clamp(i, 0, pts.length - 1); const p = pts[i]; if (!p) return; curI = i; draw(i);
     const gp = gradeAt(pts, i); $('#c-l', sh.body).textContent = `${fTime(p[0])}${p[3] != null ? ' · ' + fAlt(p[3], uk).join(' ') : ''}${gp != null ? ` · ${gp > 0 ? '+' : ''}${nf(gp)} %` : ''}`;
     $('#c-r', sh.body).textContent = fSpdU(p[4], su).join(' ');
     if (dm && mk) { if (!dm.hasLayer(mk)) mk.addTo(dm); mk.setLatLng(ll[i]); }
@@ -930,6 +960,30 @@ async function openTrip(id) {
   const idxAt = x => { const tt = t0 + clamp(x / cv.clientWidth, 0, 1) * (tN - t0); let lo = 0, hi = pts.length - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (pts[m][0] < tt) lo = m + 1; else hi = m; } return lo; };
   cv.addEventListener('pointerdown', e => { cv.setPointerCapture(e.pointerId); play.stop(); cursor(idxAt(e.offsetX)); });
   cv.addEventListener('pointermove', e => { if (e.buttons || e.pointerType === 'touch') cursor(idxAt(e.offsetX)); });
+  // Zuschneiden
+  const hms = tt => new Date(tt).toLocaleTimeString('de-AT', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const trimInfo = () => { const rm = ((pts[ta][0] - t0) + (tN - pts[tb][0])) / 60000;
+    $('#tb-r', sh.body).innerHTML = `Behalten: <b>${hms(pts[ta][0])}</b> bis <b>${hms(pts[tb][0])}</b><br><span style="color:var(--ink-3)">${rm >= .5 ? 'Entfernt wird: ' + nf(rm, 0) + ' Min.' : 'Noch nichts ausgewählt'} · Zeiger bei ${hms(pts[curI][0])}</span>`;
+    if (trimL && dm) { trimL.setLatLngs([ll.slice(0, ta + 1), ll.slice(tb)]); } draw(curI); };
+  const setTrim = on => { trimOn = on; $('#trimbox', sh.body).classList.toggle('open', on); $('#d-trim', sh.body).parentNode.classList.toggle('hidden', on);
+    if (dm) { if (on) { dm.dragging.disable(); dm.touchZoom.disable(); dm.doubleClickZoom.disable(); dm.getContainer().style.touchAction = 'none';
+        if (!trimL) trimL = L.polyline([[], []], { color: '#888', weight: 4, opacity: .85, dashArray: '2 8' }).addTo(dm); }
+      else { dm.dragging.enable(); dm.touchZoom.enable(); dm.doubleClickZoom.enable(); dm.getContainer().style.touchAction = ''; if (trimL) trimL.setLatLngs([[], []]); } }
+    if (on) { play.stop(); ta = 0; tb = pts.length - 1; trimInfo(); setTimeout(() => $('#trimbox', sh.body).scrollIntoView({ behavior: 'smooth', block: 'end' }), 60); } else draw(curI); };
+  const nearest = e => { if (!dm) return -1; const r = dm.getContainer().getBoundingClientRect(), pt = L.point(e.clientX - r.left, e.clientY - r.top); let best = -1, bd = 1e12;
+    for (let i = 0; i < ll.length; i++) { const q = dm.latLngToContainerPoint(ll[i]), d = (q.x - pt.x) ** 2 + (q.y - pt.y) ** 2; if (d < bd) { bd = d; best = i; } } return best; };
+  setTimeout(() => { const c = $('#dmap', sh.body); if (!c) return; const mv = e => { if (!trimOn) return; if (e.type === 'pointermove' && !(e.buttons || e.pointerType === 'touch')) return; const i = nearest(e); if (i >= 0) { cursor(i); trimInfo(); } };
+    c.addEventListener('pointerdown', mv); c.addEventListener('pointermove', mv); }, 120);
+  $('#d-trim', sh.body).onclick = () => { if (pts.length < 10) { toast('Zu wenige Punkte'); return; } setTrim(true); cursor(0); trimInfo(); };
+  $('#tb-x', sh.body).onclick = () => setTrim(false);
+  $('#tb-a', sh.body).onclick = () => { if (curI >= tb - 2) { toast('Anfang muss vor dem Ende liegen'); return; } ta = curI; trimInfo(); };
+  $('#tb-b', sh.body).onclick = () => { if (curI <= ta + 2) { toast('Ende muss nach dem Anfang liegen'); return; } tb = curI; trimInfo(); };
+  const saveTrim = async (keep, orig) => { const r = replaySummary(keep, t.profile); if (r.pts.length < 3) { toast('Zu kurz'); return; }
+    const sum = Object.assign({}, t, r.sum); const rec = { id: t.id, pts: r.pts }; if (orig) rec.orig = orig;
+    try { await DB.put('tracks', rec); await DB.put('trips', sum); } catch (e) { toast('Speichern fehlgeschlagen'); return; }
+    tripsCache = null; sh.close(); toast('Fahrt zugeschnitten'); if (curView === 'fahrten') renderTrips(); setTimeout(() => openTrip(t.id), 450); };
+  $('#tb-ok', sh.body).onclick = () => { if (ta === 0 && tb === pts.length - 1) { toast('Nichts zu schneiden'); return; } saveTrim(pts.slice(ta, tb + 1), trk.orig || pts); };
+  const rs = $('#tb-rs', sh.body); if (rs) rs.onclick = () => saveTrim(trk.orig.slice(), null);
   // Wiedergabe
   const play = { raf: 0, on: false,
     start() { if (!pts.length) return; this.on = true; const dur = clamp((tN - t0) / 1000 / 60, 12, 40) * 1000, s0 = performance.now();

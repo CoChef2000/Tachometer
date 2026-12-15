@@ -517,3 +517,8 @@ html.tx *,html.tx *::before,html.tx *::after{transition:background-color .6s var
 .pdots{position:absolute;right:0;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;gap:5px}
 .pdots i{width:5px;height:5px;border-radius:3px;background:var(--ink-3);opacity:.5;transition:height .35s var(--ease),opacity .35s var(--ease),background-color .35s var(--ease)}
 .pdots i.on{height:14px;opacity:1;background:var(--accent)}
+
+.trimbox{display:none;padding:16px;border-radius:22px;margin:12px 0}
+.trimbox.open{display:block;animation:rin .45s var(--ease) both}
+.tb-h{font-size:16px;font-weight:600;margin-bottom:6px}
+.tb-r{font-size:14px;line-height:1.5;margin-bottom:12px;color:var(--ink)}
