@@ -11,7 +11,7 @@ const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const params = new URLSearchParams(location.search);
-const VERSION = '4.4';
+const VERSION = '4.5';
 
 /* ---------- Profile & Einheiten ---------- */
 const PROFILES = {
@@ -914,7 +914,7 @@ async function openTrip(id, opt = {}) {
    <div class="btnrow"><button class="btn btn-acc press" id="d-play">${ico('play')}Abspielen</button><button class="btn glass press" id="d-img">${ico('share')}Als Bild</button></div>
    <div class="btnrow"><button class="btn glass press gl" id="d-cmp">${ico('trips')}Vergleichen</button><button class="btn glass press gl" id="d-gpx">${ico('share')}GPX</button></div>
    ${splitsH}${runs}
-   <div class="btnrow"><button class="btn glass press gl" id="d-trim">${ico('edit')}Zuschneiden</button></div>
+   <div class="btnrow"><button class="btn glass press gl" id="d-ana">${ico('spark')}Analyse</button><button class="btn glass press gl" id="d-trim">${ico('edit')}Zuschneiden</button></div>
    <div class="btnrow"><button class="btn glass press gl" id="d-ren">${ico('edit')}Umbenennen</button><button class="btn glass press dng" id="d-del">${ico('trash')}Löschen</button></div>`,
     { onClose: () => { play.stop(); if (dm) dm.remove(); } });
   let dm = null, mk = null, line = null, prog = null;
@@ -1004,6 +1004,7 @@ async function openTrip(id, opt = {}) {
     stop() { this.on = false; cancelAnimationFrame(this.raf); const b = $('#d-play', sh.body); if (b) b.innerHTML = ico('play') + 'Abspielen'; } };
   $('#d-play', sh.body).onclick = () => play.on ? play.stop() : play.start();
   $('#d-img', sh.body).onclick = () => shareImage(t, pts);
+  $('#d-ana', sh.body).onclick = () => openAnalyse(t, pts);
   $('#d-cmp', sh.body).onclick = () => pickCompare(t, pts);
   $('#d-gpx', sh.body).onclick = () => shareFile(`${t.name.replace(/[^\p{L}\p{N} _.-]+/gu, '').trim() || 'Fahrt'}.gpx`, gpx(t, pts), 'application/gpx+xml');
   $('#d-ren', sh.body).onclick = () => {
@@ -1039,6 +1040,7 @@ function renderMore() {
    <button class="tool glass press" data-tool="hud">${ico('hud')}<div><div class="tn">HUD</div><div class="ts">Spiegelt in die Scheibe</div></div></button>
    <button class="tool glass press" data-tool="pocket">${ico('pocket')}<div><div class="tn">Taschenmodus</div><div class="ts">Schwarz, gesperrt</div></div></button>
    <button class="tool glass press" data-tool="laps">${ico('timer')}<div><div class="tn">Rundenzeiten</div><div class="ts">${Laps.gate ? `Läuft · ${Laps.list.length} ${Laps.list.length === 1 ? 'Runde' : 'Runden'}` : 'Start und Ziel setzen'}</div></div></button>
+   <button class="tool glass press" data-tool="records">${ico('trophy')}<div><div class="tn">Rekorde</div><div class="ts">Bestwerte je Profil</div></div></button>
    <button class="tool glass press" data-tool="engine">${ico('spark')}<div><div class="tn">Motorsound</div><div class="ts">${Engine.on ? 'An' : 'Klingt nach Tempo'}</div></div></button>
   </div>
   <div class="sec"><span>Einstellungen</span></div>
@@ -1052,7 +1054,7 @@ function renderMore() {
    ${setRow('about', 'info', 'Über Tempo', 'Hinweise, Datenquellen, Demo')}
   </div>`;
   bindSwipes($('#more'));
-  $$('[data-tool]').forEach(b => b.onclick = () => ({ compass: openCompass, g: openG, zero: openZero, park: openParking, wx: openWeather, hud: enterHud, pocket: enterPocket, laps: openLaps, engine: () => { Engine.toggle(); renderMore(); } })[b.dataset.tool]());
+  $$('[data-tool]').forEach(b => b.onclick = () => ({ compass: openCompass, g: openG, zero: openZero, park: openParking, wx: openWeather, hud: enterHud, pocket: enterPocket, laps: openLaps, records: openRecords, engine: () => { Engine.toggle(); renderMore(); } })[b.dataset.tool]());
   $$('[data-set]').forEach(b => b.onclick = () => openSettings(b.dataset.set));
 }
 const setRow = (k, icn, t1, t2) => `<button class="row" data-set="${k}"><span class="ic">${ico(icn)}</span><span class="tx"><div class="t1">${t1}</div><div class="t2">${esc(t2)}</div></span><span class="rv">${ico('chev')}</span></button>`;
@@ -1627,6 +1629,110 @@ function statCard(list) {
    <div class="big num">${vu(fDist(dist, 'kmh'))}</div>
    <div class="bars" style="grid-template-columns:repeat(${bins.length},1fr);gap:${bins.length > 12 ? 2 : bins.length > 7 ? 5 : 8}px">${bins.map((d, i) => `<div class="bar ${d ? 'has' : ''} ${i === cur ? 'today' : ''}"><i style="height:${Math.max(4, d / top * 52)}px"></i><span>${lbl(i)}</span></div>`).join('')}</div>
    <div class="note" style="margin:10px 0 0">${n} ${n === 1 ? 'Aufzeichnung' : 'Aufzeichnungen'} · ${fDurLong(time)} in Bewegung${up > 0 ? ` · ${nf(Math.round(up))} Hm` : ''}${mx ? ` · max ${fSpdU(mx, 'kmh').join(' ')}` : ''}</div></div>`;
+}
+
+
+/* ---------- Analyse einer Fahrt (Untermenü) und Rekorde ---------- */
+const Analyse = {
+  // Zeitreihe: Beschleunigung, Kurvenkraft, Gefälle aus gespeicherten Punkten
+  series(pts) {
+    const out = [];
+    for (let i = 1; i < pts.length - 1; i++) {
+      const a = pts[i - 1], b = pts[i], c = pts[i + 1], dt = (c[0] - a[0]) / 1000;
+      if (dt < .8 || dt > 6 || (b[5] || 0) > 30) continue;
+      const acc = (c[4] - a[4]) / dt; let g = null;
+      if (b[4] > 3) { const b1 = bearing({ lat: a[1], lon: a[2] }, { lat: b[1], lon: b[2] }), b2 = bearing({ lat: b[1], lon: b[2] }, { lat: c[1], lon: c[2] });
+        let dd = ((b2 - b1 + 540) % 360) - 180; g = Math.abs(dd * Math.PI / 180 / dt * b[4]) / 9.81; }
+      out.push({ i, t: b[0], acc, g, v: b[4], lift: b[6] });
+    }
+    return out;
+  },
+  hist(pts, su) {
+    const f = UNITS[su].f, vmaxU = Math.max(...pts.map(p => p[4])) * f, nice = [5, 10, 20, 25, 50, 100];
+    const w = nice.find(n => vmaxU / n <= 7) || 100, n = Math.ceil((vmaxU + .001) / w) || 1, bins = Array(n).fill(0); let tot = 0;
+    for (let i = 1; i < pts.length; i++) { const dt = Math.min(30, (pts[i][0] - pts[i - 1][0]) / 1000); if (pts[i][6] || dt <= 0) continue; bins[Math.min(n - 1, Math.floor(pts[i][4] * f / w))] += dt; tot += dt; }
+    return { w, bins, tot, lbl: UNITS[su].lbl };
+  },
+  best(pts, target) {
+    const cum = [0]; for (let i = 1; i < pts.length; i++) { const dt = (pts[i][0] - pts[i - 1][0]) / 1000, d = hav({ lat: pts[i - 1][1], lon: pts[i - 1][2] }, { lat: pts[i][1], lon: pts[i][2] }); cum.push(cum[i - 1] + (dt > 30 ? 0 : d)); }
+    if (cum[cum.length - 1] < target) return null; let best = Infinity, j = 0;
+    for (let i = 0; i < pts.length; i++) { while (j < pts.length - 1 && cum[j] - cum[i] < target) j++; if (cum[j] - cum[i] >= target) { const tt = pts[j][0] - pts[i][0]; if (tt < best) best = tt; } }
+    return best === Infinity ? null : best / 1000;
+  },
+  slope(pts) {
+    const r = { up: 0, flat: 0, down: 0 };
+    for (let i = 1; i < pts.length; i++) { const dt = Math.min(30, (pts[i][0] - pts[i - 1][0]) / 1000), g = gradeAt(pts, i); if (g == null || pts[i][6] || pts[i][4] < .6) continue; r[g > 3 ? 'up' : g < -3 ? 'down' : 'flat'] += dt; }
+    return r;
+  },
+  steepest(pts) { let bi = -1, bg = 0; for (let i = 0; i < pts.length; i++) { if (pts[i][6] || pts[i][4] < 2.5) continue; const g = gradeAt(pts, i); if (g != null && g < bg && g > -90) { bg = g; bi = i; } } return bi < 0 ? null : { g: -bg, i: bi }; },
+};
+function analyseHtml(t, pts, tab) {
+  const uk = S.units[t.profile] || 'kmh', su = uk === 'pace' ? 'kmh' : uk, P = PROF(t.profile), ski = t.profile === 'ski';
+  const row = (l, v, sub) => `<div class="arow"><div><div class="al">${l}</div>${sub ? `<div class="as">${sub}</div>` : ''}</div><div class="av">${v}</div></div>`;
+  const none = '<p class="note">Dafür gibt es in dieser Fahrt noch zu wenige Daten.</p>';
+  const bars = (items, fmt) => { const m = Math.max(...items.map(x => x[1]), 1e-6); return `<div class="hbars">${items.map(([l, v, hi]) => `<div class="hb ${hi ? 'hi' : ''}"><span class="hl">${l}</span><i style="--w:${(v / m * 100).toFixed(1)}%"></i><b>${fmt(v)}</b></div>`).join('')}</div>`; };
+  if (tab === 'tempo') {
+    const h = Analyse.hist(pts, su), tot = h.tot || 1, pct = v => nf(v / tot * 100) + ' %';
+    const mv = pts.filter(p => p[4] > P.minMove && !p[6]).map(p => p[4]), mean = mv.reduce((a, b) => a + b, 0) / (mv.length || 1);
+    const sd = Math.sqrt(mv.reduce((a, b) => a + (b - mean) ** 2, 0) / (mv.length || 1)), steady = mv.length > 10 ? clamp(Math.round((1 - sd / (mean || 1)) * 100), 0, 100) : null;
+    const stand = Math.max(0, t.dur - t.moving - (t.liftTime || 0) - (t.pauseT || 0));
+    const seg = [['Bewegung', t.moving, 'var(--accent)'], ['Lift', t.liftTime || 0, 'var(--ink-3)'], ['Pause', t.pauseT || 0, 'var(--ink-2)'], ['Stand', stand, 'var(--track)']].filter(x => x[1] > 1), D = seg.reduce((a, x) => a + x[1], 0) || 1;
+    return `<div class="sec"><span>Tempoverteilung</span></div><div class="glass acard">${h.tot ? bars(h.bins.map((v, i) => [`${i * h.w}–${(i + 1) * h.w}`, v, v === Math.max(...h.bins)]), v => `${fDur(v).join(' ')} · ${pct(v)}`) : none}<div class="as" style="margin-top:6px">Zeit je Tempobereich in ${h.lbl}</div></div>
+     <div class="sec"><span>Zeitanteile</span></div><div class="glass acard"><div class="stack">${seg.map(([l, v, c]) => `<i style="flex:${v};background:${c}"></i>`).join('')}</div>
+      <div class="legend">${seg.map(([l, v, c]) => `<span><i style="background:${c}"></i>${l} ${nf(v / D * 100)} %</span>`).join('')}</div></div>
+     ${steady != null && !ski ? `<div class="glass acard">${row('Gleichmäßigkeit', steady + ' %', 'Wie konstant das Tempo in Bewegung war')}</div>` : ''}`;
+  }
+  if (tab === 'stil') {
+    const ser = Analyse.series(pts).filter(x => !x.lift); if (ser.length < 8) return none;
+    const lim = P.accMax * 1.3, accs = ser.map(x => x.acc).filter(a => Math.abs(a) <= lim * 1.5), mx = Math.max(...accs), mn = Math.min(...accs);
+    const thr = t.profile === 'rad' ? -2.5 : -3.5; let hard = 0, last = 0; ser.forEach(x => { if (x.acc < thr && x.t - last > 4000) { hard++; last = x.t; } });
+    const gs = ser.map(x => x.g).filter(g => g != null && g < 1.6).sort((a, b) => a - b), gmax = gs.length ? gs[Math.floor(gs.length * .99)] : null;
+    let slow = 0; for (let i = 1; i < pts.length; i++) { const v = pts[i][4]; if (v > .5 && v < 10 / 3.6) slow += Math.min(30, (pts[i][0] - pts[i - 1][0]) / 1000); }
+    return `<div class="glass acard">${row('Stärkste Beschleunigung', nf(mx / 9.81, 2) + ' g', nf(mx, 1) + ' m/s²')}${row('Stärkstes Bremsen', nf(-mn / 9.81, 2) + ' g', nf(-mn, 1) + ' m/s²')}
+      ${row('Harte Bremsungen', hard, `stärker als ${nf(-thr, 1)} m/s²`)}${gmax != null ? row('Kurvenkraft', nf(gmax, 2) + ' g', 'Querbeschleunigung in der stärksten Kurve') : ''}
+      ${t.profile === 'auto' || t.profile === 'moto' ? row('Zähfließend', fDur(slow).join(' '), 'Zeit mit unter 10 km/h in Bewegung') : ''}</div>`;
+  }
+  if (tab === 'pisten') {
+    const rl = t.runList || []; if (!rl.length) return none; const st = Analyse.steepest(pts);
+    const fast = rl.reduce((a, b, i) => b.max > rl[a].max ? i : a, 0), longV = rl.reduce((a, b, i) => b.top - b.low > rl[a].top - rl[a].low ? i : a, 0);
+    const cmp = bars(rl.map((r, i) => [i + 1, r.max, i === fast]), v => fSpdU(v, su).join(' ')), cmpV = bars(rl.map((r, i) => [i + 1, r.top - r.low, i === longV]), v => nf(v) + ' m');
+    return `<div class="glass acard">${row('Schnellste Abfahrt', `Nr. ${fast + 1}`, fSpdU(rl[fast].max, su).join(' '))}${row('Längste Abfahrt', `Nr. ${longV + 1}`, nf(rl[longV].top - rl[longV].low) + ' Tiefenmeter')}
+      ${st ? row('Steilste Stelle', nf(st.g) + ' %', 'Gefälle über etwa 40 m, ' + fTime(pts[st.i][0])) : ''}${t.runs ? row('Ø Abfahrt', nf(t.runVert / t.runs) + ' m', 'Tiefenmeter pro Abfahrt') : ''}</div>
+     <div class="sec"><span>Höchsttempo je Abfahrt</span></div><div class="glass acard">${cmp}</div>
+     <div class="sec"><span>Tiefenmeter je Abfahrt</span></div><div class="glass acard">${cmpV}</div>`;
+  }
+  if (tab === 'best') {
+    const targets = t.profile === 'lauf' ? [1000, 5000, 10000] : [5000, 10000, 20000, 50000];
+    const rows = targets.map(d => { const b = Analyse.best(pts, d); return b ? row(d / 1000 + ' km', fDur(b).join(' '), t.profile === 'lauf' ? fSpd(d / b, 'pace') + ' /km' : nf(d / b * 3.6, 1) + ' km/h') : ''; }).join('');
+    return rows ? `<div class="glass acard">${rows}</div><p class="note">Schnellster zusammenhängender Abschnitt dieser Fahrt.</p>` : none;
+  }
+  if (tab === 'steigung') {
+    const r = Analyse.slope(pts), tot = r.up + r.flat + r.down; if (tot < 30) return none;
+    const seg = [['Bergauf', r.up, 'var(--accent)'], ['Flach', r.flat, 'var(--ink-3)'], ['Bergab', r.down, 'var(--ink-2)']];
+    return `<div class="glass acard"><div class="stack">${seg.map(([l, v, c]) => `<i style="flex:${Math.max(v, .01)};background:${c}"></i>`).join('')}</div>
+      <div class="legend">${seg.map(([l, v, c]) => `<span><i style="background:${c}"></i>${l} ${fDur(v).join(' ')} · ${nf(v / tot * 100)} %</span>`).join('')}</div></div><p class="note">Bergauf und bergab ab 3 % Gefälle.</p>`;
+  }
+  return none;
+}
+function openAnalyse(t, pts) {
+  const tabs = { auto: [['tempo', 'Tempo'], ['stil', 'Fahrstil']], moto: [['tempo', 'Tempo'], ['stil', 'Fahrstil']], rad: [['tempo', 'Tempo'], ['stil', 'Fahrstil'], ['best', 'Bestzeiten'], ['steigung', 'Steigung']],
+    lauf: [['tempo', 'Tempo'], ['best', 'Bestzeiten'], ['steigung', 'Steigung']], ski: [['tempo', 'Tempo'], ['pisten', 'Abfahrten'], ['stil', 'Fahrstil']], boot: [['tempo', 'Tempo'], ['stil', 'Fahrstil']] }[t.profile] || [['tempo', 'Tempo']];
+  const sh = openSheet('Analyse', `<div class="note" style="margin:-8px 4px 12px">${t.name}</div>${seg('atab', tabs, tabs[0][0])}<div id="a-body"></div>`);
+  const show = k => { const b = $('#a-body', sh.body); b.style.opacity = 0; setTimeout(() => { b.innerHTML = analyseHtml(t, pts, k); b.style.opacity = 1; }, 160); };
+  $$('[data-seg=atab] button', sh.body).forEach(b => b.onclick = () => { $$('[data-seg=atab] button', sh.body).forEach(x => x.classList.toggle('on', x === b)); show(b.dataset.v); });
+  $('#a-body', sh.body).innerHTML = analyseHtml(t, pts, tabs[0][0]);
+}
+async function openRecords() {
+  const list = await allTrips(), sh = openSheet('Rekorde', '<div id="rec-b"></div>'); const su = k => { const u = S.units[k] || 'kmh'; return u === 'pace' ? 'kmh' : u; };
+  const profs = Object.keys(PROFILES).filter(k => list.some(t => t.profile === k));
+  if (!profs.length) { $('#rec-b', sh.body).innerHTML = '<p class="note">Noch keine Fahrten gespeichert.</p>'; return; }
+  const one = (k, tr) => `<div class="sec"><span>${PROF(k).name}</span></div><div class="glass acard">${tr}</div>`;
+  const rec = (l, t, v) => t ? `<div class="arow"><div><div class="al">${l}</div><div class="as">${fDate(t.start)} · ${t.name}</div></div><div class="av">${v}</div></div>` : '';
+  const best = (arr, f) => arr.reduce((a, b) => f(b) > f(a) ? b : a, arr[0]);
+  $('#rec-b', sh.body).innerHTML = profs.map(k => { const a = list.filter(t => t.profile === k), u = S.units[k] || 'kmh';
+    const mx = best(a, t => t.max), ln = best(a, t => t.dist), du = best(a, t => t.dur), hi = best(a, t => t.up || 0), an = best(a, t => t.down || 0);
+    return one(k, rec('Höchstes Tempo', mx, fSpdU(mx.max, su(k)).join(' ')) + rec('Längste Strecke', ln, fDist(ln.dist, u).join(' ')) + rec('Längste Dauer', du, fDur(du.dur).join(' '))
+      + (hi.up > 20 ? rec('Meiste Höhenmeter', hi, fAlt(hi.up, u).join(' ')) : '') + (k === 'ski' ? rec('Meiste Tiefenmeter', an, fAlt(an.down, u).join(' ')) + rec('Meiste Abfahrten', best(a, t => t.runs || 0), best(a, t => t.runs || 0).runs) : '')); }).join('');
 }
 
 /* ---------- Abzeichen ---------- */
