@@ -11,7 +11,7 @@ const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const params = new URLSearchParams(location.search);
-const VERSION = '4.7';
+const VERSION = '4.8';
 
 /* ---------- Profile & Einheiten ---------- */
 const PROFILES = {
@@ -1683,6 +1683,12 @@ const Analyse = {
     for (let i = 1; i < pts.length; i++) { const dt = Math.min(30, (pts[i][0] - pts[i - 1][0]) / 1000), g = gradeAt(pts, i); if (g == null || pts[i][6] || pts[i][4] < .6) continue; r[g > 3 ? 'up' : g < -3 ? 'down' : 'flat'] += dt; }
     return r;
   },
+  extremes(pts) {
+    const ups = [], downs = [];
+    for (let i = 0; i < pts.length; i++) { if (pts[i][6] || pts[i][4] < 1) continue; const g = gradeAt(pts, i); if (g == null || Math.abs(g) > 45) continue; (g > 0 ? ups : downs).push([Math.abs(g), i]); }
+    const pick = a => { if (a.length < 4) return null; a.sort((x, y) => x[0] - y[0]); const k = a[Math.floor((a.length - 1) * .99)]; return { g: k[0], i: k[1] }; };
+    return { up: pick(ups), down: pick(downs) };
+  },
   steepest(pts) { let bi = -1, bg = 0; for (let i = 0; i < pts.length; i++) { if (pts[i][6] || pts[i][4] < 2.5) continue; const g = gradeAt(pts, i); if (g != null && g < bg && g > -90) { bg = g; bi = i; } } return bi < 0 ? null : { g: -bg, i: bi }; },
 };
 function analyseHtml(t, pts, tab) {
@@ -1726,16 +1732,19 @@ function analyseHtml(t, pts, tab) {
     return rows ? `<div class="glass acard">${rows}</div><p class="note">Schnellster zusammenhängender Abschnitt dieser Fahrt.</p>` : none;
   }
   if (tab === 'steigung') {
-    const r = Analyse.slope(pts), tot = r.up + r.flat + r.down; if (tot < 30) return none;
+    const r = Analyse.slope(pts), tot = r.up + r.flat + r.down, ex = Analyse.extremes(pts); if (tot < 30 && !ex.up && !ex.down) return none;
+    const xr = (l, e, sgn) => e ? row(l, nf(e.g, 1) + ' %', fTime(pts[e.i][0]) + ' · ' + nf(Math.round(pts[e.i][3])) + ' m Höhe') : '';
+    const head = `<div class="glass acard">${xr('Größte Steigung', ex.up)}${xr('Größtes Gefälle', ex.down)}</div>`;
+    if (tot < 30) return head;
     const seg = [['Bergauf', r.up, 'var(--accent)'], ['Flach', r.flat, 'var(--ink-3)'], ['Bergab', r.down, 'var(--ink-2)']];
-    return `<div class="glass acard"><div class="stack">${seg.map(([l, v, c]) => `<i style="flex:${Math.max(v, .01)};background:${c}"></i>`).join('')}</div>
-      <div class="legend">${seg.map(([l, v, c]) => `<span><i style="background:${c}"></i>${l} ${fDur(v).join(' ')} · ${nf(v / tot * 100)} %</span>`).join('')}</div></div><p class="note">Bergauf und bergab ab 3 % Gefälle.</p>`;
+    return head + `<div class="glass acard"><div class="stack">${seg.map(([l, v, c]) => `<i style="flex:${Math.max(v, .01)};background:${c}"></i>`).join('')}</div>
+      <div class="legend">${seg.map(([l, v, c]) => `<span><i style="background:${c}"></i>${l} ${fDur(v).join(' ')} · ${nf(v / tot * 100)} %</span>`).join('')}</div></div><p class="note">Bergauf und bergab ab 3 % Gefälle. Die Werte sind über etwa 40 m geglättet.</p>`;
   }
   return none;
 }
 function openAnalyse(t, pts) {
-  const tabs = { auto: [['tempo', 'Tempo'], ['stil', 'Fahrstil']], moto: [['tempo', 'Tempo'], ['stil', 'Fahrstil']], rad: [['tempo', 'Tempo'], ['stil', 'Fahrstil'], ['best', 'Bestzeiten'], ['steigung', 'Steigung']],
-    lauf: [['tempo', 'Tempo'], ['best', 'Bestzeiten'], ['steigung', 'Steigung']], ski: [['tempo', 'Tempo'], ['pisten', 'Abfahrten'], ['stil', 'Fahrstil']], boot: [['tempo', 'Tempo'], ['stil', 'Fahrstil']] }[t.profile] || [['tempo', 'Tempo']];
+  const tabs = { auto: [['tempo', 'Tempo'], ['stil', 'Fahrstil'], ['steigung', 'Steigung']], moto: [['tempo', 'Tempo'], ['stil', 'Fahrstil'], ['steigung', 'Steigung']], rad: [['tempo', 'Tempo'], ['stil', 'Fahrstil'], ['best', 'Bestzeiten'], ['steigung', 'Steigung']],
+    lauf: [['tempo', 'Tempo'], ['best', 'Bestzeiten'], ['steigung', 'Steigung']], ski: [['tempo', 'Tempo'], ['pisten', 'Abfahrten'], ['stil', 'Fahrstil'], ['steigung', 'Steigung']], boot: [['tempo', 'Tempo'], ['stil', 'Fahrstil']] }[t.profile] || [['tempo', 'Tempo']];
   const sh = openSheet('Analyse', `<div class="note" style="margin:-8px 4px 12px">${t.name}</div>${seg('atab', tabs, tabs[0][0])}<div id="a-body"></div>`);
   const show = k => { const b = $('#a-body', sh.body); b.style.opacity = 0; setTimeout(() => { b.innerHTML = analyseHtml(t, pts, k); b.style.opacity = 1; }, 160); };
   $$('[data-seg=atab] button', sh.body).forEach(b => b.onclick = () => { $$('[data-seg=atab] button', sh.body).forEach(x => x.classList.toggle('on', x === b)); show(b.dataset.v); });
