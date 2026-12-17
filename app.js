@@ -11,7 +11,7 @@ const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const params = new URLSearchParams(location.search);
-const VERSION = '4.9';
+const VERSION = '5.0';
 
 /* ---------- Profile & Einheiten ---------- */
 const PROFILES = {
@@ -51,7 +51,7 @@ const DEF = {
   style: 'zeiger', scale: {}, hand: 'rechts', limitShow: true, tolerance: 5, warnSound: true, warnVoice: true, voice: true,
   ownLimit: 0, cameras: false, hudMirror: true, fuelUse: 6.5, fuelPrice: 1.65, parking: null, autoPark: true,
   zeroTarget: 1, zeroResults: [], keepAwake: 'immer', autoNight: true, welcomed: false,
-  autoStart: false, autoStop: true, pauseOn: true, pauseMin: { ski: 10, auto: 10, moto: 10, rad: 5, lauf: 3, boot: 15 }, splitSay: true, ownLimits: {}, lastBackup: 0, backupNag: 0, statRange: 'w', badges: null,
+  autoStart: false, autoStop: true, pauseOn: true, slope3d: false, pauseMin: { ski: 10, auto: 10, moto: 10, rad: 5, lauf: 3, boot: 15 }, splitSay: true, ownLimits: {}, lastBackup: 0, backupNag: 0, statRange: 'w', badges: null,
 };
 let S;
 try { S = Object.assign(structuredClone(DEF), JSON.parse(localStorage.getItem('tempo.s') || '{}')); } catch (e) { S = structuredClone(DEF); }
@@ -287,12 +287,46 @@ function peakOf(b, P) {
   const [x, y, z] = b, dt1 = Math.max(.3, (y.t - x.t) / 1000), dt2 = Math.max(.3, (z.t - y.t) / 1000);
   const tol = Math.max(.8, P.accMax * .12), hi = Math.max(x.v, z.v), med = [x.v, y.v, z.v].sort((p, q) => p - q)[1];
   if (Math.abs(y.v - x.v) / dt1 > P.accMax && Math.abs(y.v - z.v) / dt2 > P.accMax) return med; // unmöglicher Sprung
-  if (y.v > hi + tol) return hi; // einzelner Ausreißer nach oben: ignorieren
+  if (y.v > hi + tol) {
+    // Echte Spitze, wenn sie physikalisch möglich ist und alle drei Fixes gut waren; sonst Ausreißer
+    const phys = y.v - hi <= Math.min(P.accMax * .9 * Math.max(dt1, dt2), 2.2), good = (y.acc ?? 99) <= 12 && (x.acc ?? 99) <= 20 && (z.acc ?? 99) <= 20;
+    return phys && good ? y.v : hi;
+  }
   return y.v;
 }
+/* Tempo entlang der Piste: Höhenänderung mit einrechnen (Einstellung) */
+function v3d(hist, f, v) {
+  if (f.alt != null) { hist.push({ t: f.t, alt: f.alt }); while (hist.length > 1 && f.t - hist[0].t > 12000) hist.shift(); }
+  if (!S.slope3d || v < 3 || f.alt == null) return v;
+  for (let k = hist.length - 1; k >= 0; k--) if (f.t - hist[k].t >= 3000) { const vz = Math.abs(f.alt - hist[k].alt) / ((f.t - hist[k].t) / 1000); return Math.sqrt(v * v + Math.min(vz, v * .6) ** 2); }
+  return v;
+}
+/* Straßen aus OpenStreetMap: Bei Ski zählt das Maximum nicht auf einer Straße (Skibus, Auto). Pisten und Skiwege sind ausgenommen. */
+const Roads = {
+  cells: new Map(), pend: new Set(), W: .008, H: .012,
+  key(la, lo) { return Math.floor(la / this.W) + ':' + Math.floor(lo / this.H); },
+  load(la, lo) {
+    for (const [dy, dx] of [[0, 0], [.0016, 0], [-.0016, 0], [0, .0024], [0, -.0024]]) { const a = la + dy, o = lo + dx, k = this.key(a, o);
+      if (this.cells.has(k) || this.pend.has(k) || this.pend.size > 1) continue; this.pend.add(k);
+      const s0 = Math.floor(a / this.W) * this.W, w0 = Math.floor(o / this.H) * this.H, bb = [s0, w0, s0 + this.W, w0 + this.H].map(x => x.toFixed(5)).join(',');
+      overpass(`[out:json][timeout:15];(way[highway~"^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street|service)$"](${bb});way["piste:type"](${bb}););out geom tags;`)
+        .then(j => { this.cells.set(k, (j.elements || []).filter(w => w.geometry).map(w => ({ p: !!(w.tags && w.tags['piste:type']), g: w.geometry,
+            b: [Math.min(...w.geometry.map(q => q.lat)), Math.min(...w.geometry.map(q => q.lon)), Math.max(...w.geometry.map(q => q.lat)), Math.max(...w.geometry.map(q => q.lon))] }))); })
+        .catch(() => {}).finally(() => this.pend.delete(k)); }
+  },
+  /* true = Straße, false = keine Straße, null = unbekannt (kein Netz o. Ä.) */
+  check(la, lo) {
+    const c = this.cells.get(this.key(la, lo)); if (!c) return null; const f = { lat: la, lon: lo }, m = .00016; let road = false;
+    for (const w of c) { if (la < w.b[0] - m || la > w.b[2] + m || lo < w.b[1] - m * 1.5 || lo > w.b[3] + m * 1.5) continue;
+      const d = nearestOnWay(f, w.g).d; if (w.p && d <= 15) return false; if (!w.p && d <= 14) road = true; }
+    return road;
+  },
+};
+let altHist = [];
 function trackMax(f) {
-  if (f.acc > 30 || f.calc) { maxBuf = []; return; }
-  maxBuf.push({ t: f.t, v: f.spd }); if (maxBuf.length > 3) maxBuf.shift();
+  if (S.profile === 'ski' && !f.calc) { Roads.load(f.lat, f.lon); if (f.acc <= 40 && (f.spd || 0) > 4 && Roads.check(f.lat, f.lon)) { maxBuf = []; return; } }
+  if (f.acc > 20 || f.calc) { maxBuf = []; return; }
+  maxBuf.push({ t: f.t, v: v3d(altHist, f, f.spd), acc: f.acc }); if (maxBuf.length > 3) maxBuf.shift();
   if (maxBuf.length < 3 || f.t - maxBuf[0].t > 6000) return;
   const P = PROF(), m = peakOf(maxBuf, P);
   if (m > P.max / 3.6 * 1.3) return;
@@ -361,7 +395,7 @@ function updateMeta() {
 /* ---------- Aufzeichnung ---------- */
 let trip = null;
 let replaying = false;
-const newStats = () => ({ dist: 0, moving: 0, max: 0, up: 0, down: 0, runs: 0, runVert: 0, runList: [], buf: [], prev: null, altS: null, altRef: null, phase: 'up', peak: null, low: null, runTop: null, runMax: 0, lastPt: 0, lift: false, liftSrc: null, liftStart: 0, lifts: 0, lDist: 0, lMov: 0, lUp: 0, log: [], pz: null, pause: false, pauseStart: 0, pzLast: 0, pauseT: 0, pauses: 0, splits: [] });
+const newStats = () => ({ dist: 0, moving: 0, max: 0, up: 0, down: 0, runs: 0, runVert: 0, runList: [], buf: [], prev: null, altS: null, altRef: null, phase: 'up', peak: null, low: null, runTop: null, runMax: 0, lastPt: 0, lift: false, liftSrc: null, liftStart: 0, lifts: 0, lDist: 0, lMov: 0, lUp: 0, log: [], ah: [], maxAcc: null, pz: null, pause: false, pauseStart: 0, pzLast: 0, pauseT: 0, pauses: 0, splits: [] });
 function startTrip() {
   unlockAudio(); lastMove = Date.now();
   trip = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), profile: S.profile, start: Date.now(), status: 'rec', paused: 0, pauseAt: null, pts: [], st: newStats() };
@@ -395,6 +429,7 @@ function recordFix(f) {
   if (ski && !replaying) Lifts.update(f, st);
   if (replaying) st.lift = !!f.lift;
   const lift = ski && st.lift;
+  if (ski) { if (replaying) f.road = !!f.road; else { Roads.load(f.lat, f.lon); f.road = v > 4 && f.acc <= 40 ? Roads.check(f.lat, f.lon) === true : false; } }
   const c = { t: f.t, dist: 0, mov: 0, up: 0, down: 0, lift: false };
   const p = st.prev;
   if (p) {
@@ -403,10 +438,10 @@ function recordFix(f) {
     if (dt <= 30) { if (moving) { c.dist = d; c.mov = dt; } }
     else if (d > 50 && d / dt < P.max / 3.6 * 1.3) { c.dist = d; c.mov = dt; } // Lücke (z. B. Tunnel)
     // Höchsttempo erst nach drei stimmigen Messungen, nie im Lift
-    if (f.acc <= 25 && dt <= 3 && !lift) {
-      st.buf.push({ t: f.t, v }); if (st.buf.length > 3) st.buf.shift();
+    if (f.acc <= 20 && dt <= 3 && !lift && !f.road) {
+      st.buf.push({ t: f.t, v: v3d(st.ah, f, v), acc: f.acc }); if (st.buf.length > 3) st.buf.shift();
       if (st.buf.length === 3 && typeof st.buf[0] === 'object') {
-        const m = Math.min(peakOf(st.buf, P), P.max / 3.6 * 1.3); if (m > st.max) st.max = m; if (st.phase === 'down' && m > st.runMax) st.runMax = m;
+        const m = Math.min(peakOf(st.buf, P), P.max / 3.6 * 1.3); if (m > st.max) { st.max = m; st.maxAcc = Math.round(f.acc); } if (st.phase === 'down' && m > st.runMax) st.runMax = m;
       }
     } else st.buf = [];
   }
@@ -425,7 +460,7 @@ function recordFix(f) {
   else { st.dist += c.dist; st.moving += c.mov; st.up += c.up; st.down += c.down; }
   if (ski) { st.log.push(c); while (st.log.length > 1 && f.t - st.log[0].t > 900000) st.log.shift(); }
   if (!st.lastPt || f.t - st.lastPt >= 900) {
-    trip.pts.push([f.t, +f.lat.toFixed(6), +f.lon.toFixed(6), f.alt == null ? null : Math.round(f.alt * 10) / 10, Math.round(v * 100) / 100, Math.round(f.acc), lift ? 1 : 0]);
+    trip.pts.push([f.t, +f.lat.toFixed(6), +f.lon.toFixed(6), f.alt == null ? null : Math.round(f.alt * 10) / 10, Math.round(v * 100) / 100, Math.round(f.acc), lift ? 1 : 0, f.road ? 1 : 0]);
     st.lastPt = f.t; if (routeL && !replaying) routeL.addLatLng([f.lat, f.lon]);
   }
   const sp = trip.profile === 'lauf' ? 1000 : trip.profile === 'rad' ? 5000 : 0;
@@ -517,13 +552,13 @@ function replaySummary(pts, profile) {
     let lastLift = 0, gaps = 0;
     pts.forEach((q, i) => { if (i && q[0] - pts[i - 1][0] > 120000) gaps += q[0] - pts[i - 1][0];
       if (q[6] && !lastLift) tmp.st.lifts++; lastLift = q[6];
-      recordFix({ t: q[0], lat: q[1], lon: q[2], alt: q[3], spd: q[4], acc: q[5] || 5, altAcc: null, lift: q[6] }); });
+      recordFix({ t: q[0], lat: q[1], lon: q[2], alt: q[3], spd: q[4], acc: q[5] || 5, altAcc: null, lift: q[6], road: q[7] }); });
     const st = tmp.st; let cut = tmp.pts.length;
     if (st.pause) { const k = tmp.pts.findIndex(p => p[0] > st.pauseStart + 5000); if (k > 2) { cut = k; st.pauseT = Math.max(0, st.pauseT - (st.pzLast - st.pauseStart) / 1000); } }
     const kept = tmp.pts.slice(0, cut), first = kept[0], last = kept[kept.length - 1];
     if (st.phase === 'down' && st.runTop - st.low >= 25) { st.runs++; st.runVert += st.runTop - st.low; st.runList.push({ top: Math.round(st.runTop), low: Math.round(st.low), max: st.runMax }); }
     return { pts: kept, sum: { start: first[0], end: last[0], dur: Math.max(0, (last[0] - first[0] - gaps) / 1000), pauseT: st.pauseT || 0, pauses: st.pauses || 0, splits: st.splits || [], moving: st.moving, dist: st.dist,
-      max: Math.max(st.max, st.moving > 0 ? st.dist / st.moving : 0), avg: st.moving > 0 ? st.dist / st.moving : 0, up: st.up, down: st.down, runs: st.runs, runVert: st.runVert, runList: st.runList, lifts: st.lifts, liftDist: st.lDist, liftTime: st.lMov, liftUp: st.lUp,
+      maxAcc: st.maxAcc, max: Math.max(st.max, st.moving > 0 ? st.dist / st.moving : 0), avg: st.moving > 0 ? st.dist / st.moving : 0, up: st.up, down: st.down, runs: st.runs, runVert: st.runVert, runList: st.runList, lifts: st.lifts, liftDist: st.lDist, liftTime: st.lMov, liftUp: st.lUp,
       a: [first[1], first[2]], b: [last[1], last[2]], n: kept.length } };
   } finally { replaying = false; trip = saved; }
 }
@@ -541,7 +576,7 @@ async function stopTrip() {
   if (cutT) { const k = t.pts.findIndex(p => p[0] > cutT + 5000); if (k > 2) t.pts.length = k; }
   const last = t.pts[t.pts.length - 1], first = t.pts[0];
   const sum = { id: t.id, profile: t.profile, name: `${PROF(t.profile).noun} am ${new Date(t.start).toLocaleDateString('de-AT', { day: 'numeric', month: 'long' })}`,
-    start: t.start, end: last[0], dur: (cutT ? cutT - t.start - t.paused : elapsed(t)) / 1000, pauseT: st.pauseT || 0, pauses: st.pauses || 0, splits: st.splits || [], moving: st.moving, dist: st.dist, max: Math.max(st.max, st.moving > 0 ? st.dist / st.moving : 0), avg: st.moving > 0 ? st.dist / st.moving : 0,
+    start: t.start, end: last[0], dur: (cutT ? cutT - t.start - t.paused : elapsed(t)) / 1000, pauseT: st.pauseT || 0, pauses: st.pauses || 0, splits: st.splits || [], moving: st.moving, dist: st.dist, maxAcc: st.maxAcc, max: Math.max(st.max, st.moving > 0 ? st.dist / st.moving : 0), avg: st.moving > 0 ? st.dist / st.moving : 0,
     up: st.up, down: st.down, runs: st.runs, runVert: st.runVert, runList: st.runList, lifts: st.lifts, liftDist: st.lDist, liftTime: st.lMov, liftUp: st.lUp, a: [first[1], first[2]], b: [last[1], last[2]], n: t.pts.length };
   try { await DB.put('tracks', { id: t.id, pts: t.pts }); await DB.put('trips', sum); } catch (e) { toast('Speichern fehlgeschlagen'); return; }
   tripsCache = null; beep('ok');
@@ -1130,7 +1165,7 @@ const SETTINGS = {
    <div class="list glass" style="margin-top:12px">${swRow('autoPark', 'Parkplatz automatisch merken', 'Am Ende jeder Autofahrt')}</div>`,
   rec: () => { const [v, m] = AUTO[S.profile];
     return `<div class="list glass">${swRow('autoStart', 'Automatisch starten', `${PROF().name}: ab ${v} km/h für 5 Sekunden`)}${swRow('autoStop', 'Automatisch beenden', `${PROF().name}: nach ${m} Minuten Stillstand`)}</div>
-   <div class="list glass" style="margin-top:12px">${swRow('pauseOn', 'Pause erkennen', 'Langes Stehen wird als Pause gezählt')}${stepRow('pauseMin', `Pause ab (${PROF().name})`, `${S.pauseMin[S.profile]} min`)}</div>
+   <div class="list glass" style="margin-top:12px">${swRow('pauseOn', 'Pause erkennen', 'Langes Stehen wird als Pause gezählt')}${swRow('slope3d', 'Tempo entlang der Hangneigung', 'Steiles Gelände: Höchsttempo wird auf die Piste umgerechnet')}${stepRow('pauseMin', `Pause ab (${PROF().name})`, `${S.pauseMin[S.profile]} min`)}</div>
    <p class="note">Eine Pause zählt zur Gesamtzeit, aber nicht zu Fahrzeit, Strecke und Schnitt. Sie wird rückwirkend ab dem Stehenbleiben gerechnet. Eine Pause am Ende fällt ganz weg. Kurze Stopps wie Ampeln oder Liftschlangen sind nie eine Pause.</p>
    <p class="note">Ohne GPS-Signal, etwa im Tunnel oder Parkhaus, zählt Tempo keine Fahrzeit und beendet nichts. Die Strecke wird beim Wiederfinden des Signals sinnvoll überbrückt.</p>`; },
   data: () => `<div class="list glass">
@@ -1705,7 +1740,7 @@ function analyseHtml(t, pts, tab) {
     return `<div class="sec"><span>Tempoverteilung</span></div><div class="glass acard">${h.tot ? bars(h.bins.map((v, i) => [`${i * h.w}–${(i + 1) * h.w}`, v, v === Math.max(...h.bins)]), v => `${fDur(v).join(' ')} · ${pct(v)}`) : none}<div class="as" style="margin-top:6px">Zeit je Tempobereich in ${h.lbl}</div></div>
      <div class="sec"><span>Zeitanteile</span></div><div class="glass acard"><div class="stack">${seg.map(([l, v, c]) => `<i style="flex:${v};background:${c}"></i>`).join('')}</div>
       <div class="legend">${seg.map(([l, v, c]) => `<span><i style="background:${c}"></i>${l} ${nf(v / D * 100)} %</span>`).join('')}</div></div>
-     ${steady != null && !ski ? `<div class="glass acard">${row('Gleichmäßigkeit', steady + ' %', 'Wie konstant das Tempo in Bewegung war')}</div>` : ''}`;
+     <div class="glass acard">${steady != null && !ski ? row('Gleichmäßigkeit', steady + ' %', 'Wie konstant das Tempo in Bewegung war') : ''}${t.maxAcc != null ? row('Messqualität beim Maximum', '±' + t.maxAcc + ' m', t.maxAcc <= 8 ? 'Gutes GPS-Signal' : t.maxAcc <= 15 ? 'Mittleres GPS-Signal' : 'Schwaches GPS-Signal, Wert mit Vorsicht') : ''}</div>`;
   }
   if (tab === 'stil') {
     const ser = Analyse.series(pts).filter(x => !x.lift); if (ser.length < 8) return none;
@@ -1984,5 +2019,5 @@ if (params.get('demo')) { if (PROFILES[params.get('demo')]) { S.profile = params
 else if (!S.welcomed) setTimeout(welcome, 400); else { startGPS(); attachSensors(); }
 if (params.get('view')) showView(params.get('view'));
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
-window.__tempo = { Limits, recordFix, pauseStep, openDiag, healViewport, maxH, Lifts, newStats, S, live, get trip() { return trip; }, startTrip, stopTrip, showView, openTrip, allTrips, openSettings, Demo, enterHud, enterPocket, openProfiles, openRecords, openCompass, openG, openZero, openParking, openWeather };
+window.__tempo = { Roads, peakOf, replaySummary, Limits, recordFix, pauseStep, openDiag, healViewport, maxH, Lifts, newStats, S, live, get trip() { return trip; }, startTrip, stopTrip, showView, openTrip, allTrips, openSettings, Demo, enterHud, enterPocket, openProfiles, openRecords, openCompass, openG, openZero, openParking, openWeather };
 })();
