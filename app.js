@@ -11,7 +11,7 @@ const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const params = new URLSearchParams(location.search);
-const VERSION = '4.8';
+const VERSION = '4.9';
 
 /* ---------- Profile & Einheiten ---------- */
 const PROFILES = {
@@ -523,7 +523,7 @@ function replaySummary(pts, profile) {
     const kept = tmp.pts.slice(0, cut), first = kept[0], last = kept[kept.length - 1];
     if (st.phase === 'down' && st.runTop - st.low >= 25) { st.runs++; st.runVert += st.runTop - st.low; st.runList.push({ top: Math.round(st.runTop), low: Math.round(st.low), max: st.runMax }); }
     return { pts: kept, sum: { start: first[0], end: last[0], dur: Math.max(0, (last[0] - first[0] - gaps) / 1000), pauseT: st.pauseT || 0, pauses: st.pauses || 0, splits: st.splits || [], moving: st.moving, dist: st.dist,
-      max: st.max, avg: st.moving > 0 ? st.dist / st.moving : 0, up: st.up, down: st.down, runs: st.runs, runVert: st.runVert, runList: st.runList, lifts: st.lifts, liftDist: st.lDist, liftTime: st.lMov, liftUp: st.lUp,
+      max: Math.max(st.max, st.moving > 0 ? st.dist / st.moving : 0), avg: st.moving > 0 ? st.dist / st.moving : 0, up: st.up, down: st.down, runs: st.runs, runVert: st.runVert, runList: st.runList, lifts: st.lifts, liftDist: st.lDist, liftTime: st.lMov, liftUp: st.lUp,
       a: [first[1], first[2]], b: [last[1], last[2]], n: kept.length } };
   } finally { replaying = false; trip = saved; }
 }
@@ -541,7 +541,7 @@ async function stopTrip() {
   if (cutT) { const k = t.pts.findIndex(p => p[0] > cutT + 5000); if (k > 2) t.pts.length = k; }
   const last = t.pts[t.pts.length - 1], first = t.pts[0];
   const sum = { id: t.id, profile: t.profile, name: `${PROF(t.profile).noun} am ${new Date(t.start).toLocaleDateString('de-AT', { day: 'numeric', month: 'long' })}`,
-    start: t.start, end: last[0], dur: (cutT ? cutT - t.start - t.paused : elapsed(t)) / 1000, pauseT: st.pauseT || 0, pauses: st.pauses || 0, splits: st.splits || [], moving: st.moving, dist: st.dist, max: st.max, avg: st.moving > 0 ? st.dist / st.moving : 0,
+    start: t.start, end: last[0], dur: (cutT ? cutT - t.start - t.paused : elapsed(t)) / 1000, pauseT: st.pauseT || 0, pauses: st.pauses || 0, splits: st.splits || [], moving: st.moving, dist: st.dist, max: Math.max(st.max, st.moving > 0 ? st.dist / st.moving : 0), avg: st.moving > 0 ? st.dist / st.moving : 0,
     up: st.up, down: st.down, runs: st.runs, runVert: st.runVert, runList: st.runList, lifts: st.lifts, liftDist: st.lDist, liftTime: st.lMov, liftUp: st.lUp, a: [first[1], first[2]], b: [last[1], last[2]], n: t.pts.length };
   try { await DB.put('tracks', { id: t.id, pts: t.pts }); await DB.put('trips', sum); } catch (e) { toast('Speichern fehlgeschlagen'); return; }
   tripsCache = null; beep('ok');
@@ -705,7 +705,7 @@ const TILES = {
   time: { l: 'Fahrzeit', v: st => vu(fDur(st.moving)) },
   elapsed: { l: 'Zeit', v: () => vu(fDur(trip ? elapsed(trip) / 1000 : 0)) },
   avg: { l: 'Schnitt', v: (st, uk) => vu(fSpdU(st.moving > 0 ? st.dist / st.moving : 0, uk === 'pace' ? 'kmh' : uk)) },
-  max: { get l() { return trip ? 'Maximum' : 'Maximum heute'; }, v: (st, uk) => vu(fSpdU((trip ? st.max : S.dayMax && S.dayMax.d === dayKey() && S.dayMax.v && typeof S.dayMax.v === 'object' ? S.dayMax.v[S.profile] || 0 : 0), uk === 'pace' ? 'kmh' : uk)) },
+  max: { get l() { return trip ? 'Maximum' : 'Maximum heute'; }, v: (st, uk) => vu(fSpdU((trip ? Math.max(st.max, st.moving > 0 ? st.dist / st.moving : 0) : S.dayMax && S.dayMax.d === dayKey() && S.dayMax.v && typeof S.dayMax.v === 'object' ? S.dayMax.v[S.profile] || 0 : 0), uk === 'pace' ? 'kmh' : uk)) },
   up: { l: 'Höhenmeter', v: (st, uk) => vu(fAlt(st.up, uk)) },
   down: { l: 'Tiefenmeter', v: (st, uk) => vu(fAlt(st.down, uk)) },
   runs: { l: 'Abfahrten', v: st => `${nf(st.runs)}` },
